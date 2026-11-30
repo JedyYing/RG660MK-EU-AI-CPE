@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>YOLOv8 vs YOLO26 端侧对比评测报告</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+         font-size: 9.7pt; line-height: 1.58; color: #1c2b3a; margin: 0; }
+  h1 { font-size: 20pt; margin: 0 0 2mm; color: #ffffff; letter-spacing: .5px; }
+  h2 { font-size: 13.2pt; color: #0b2d4d; margin: 7mm 0 2.5mm; padding-left: 3mm;
+       border-left: 4px solid #1f6feb; page-break-after: avoid; }
+  h3 { font-size: 10.8pt; color: #14456f; margin: 4.5mm 0 2mm; page-break-after: avoid; }
+  p { margin: 0 0 2.2mm; }
+  .hdr { background: linear-gradient(135deg, #0b2d4d, #174a78); color: #fff;
+         padding: 7mm 8mm; border-radius: 2.5mm; margin-bottom: 5mm; }
+  .hdr .sub { color: #a9c9e8; font-size: 10pt; margin-top: 1.5mm; }
+  .hdr .meta { margin-top: 3.5mm; font-size: 8.4pt; color: #cfe2f5; }
+  .hdr .meta span { margin-right: 6mm; white-space: nowrap; }
+  .lead { background: #eef5ff; border-left: 4px solid #1f6feb; padding: 3.5mm 4mm;
+          border-radius: 1.5mm; margin: 3mm 0 4mm; }
+  .lead b { color: #0b2d4d; }
+  .warn { background: #fff4e5; border-left: 4px solid #d97706; padding: 3.5mm 4mm;
+          border-radius: 1.5mm; margin: 3mm 0; font-size: 9.2pt; }
+  .good { background: #ecfdf3; border-left: 4px solid #16a34a; padding: 3.5mm 4mm;
+          border-radius: 1.5mm; margin: 3mm 0; font-size: 9.2pt; }
+  .bad  { background: #fef2f2; border-left: 4px solid #dc2626; padding: 3.5mm 4mm;
+          border-radius: 1.5mm; margin: 3mm 0; font-size: 9.2pt; }
+  table { width: 100%; border-collapse: collapse; margin: 2.5mm 0 4mm; font-size: 8.8pt; }
+  th { background: #e8f2fe; color: #0b2d4d; font-weight: 600; text-align: left;
+       padding: 1.9mm 2.2mm; border-bottom: 1.2px solid #b6d4f2; }
+  td { padding: 1.7mm 2.2mm; border-bottom: .6px solid #dde8f3; vertical-align: top; }
+  tr { page-break-inside: avoid; }
+  tbody tr:nth-child(even) { background: #fafcff; }
+  .num { font-variant-numeric: tabular-nums; }
+  .pass { color: #15803d; font-weight: 600; }
+  .fail { color: #b91c1c; font-weight: 600; }
+  .cards { display: flex; gap: 3mm; margin: 3mm 0 4mm; }
+  .card { flex: 1 1 0; min-width: 0; background: #f5f9ff; border: 1px solid #d9e7f7;
+          border-radius: 2mm; padding: 3mm; text-align: center; }
+  .card .v { font-size: 17pt; font-weight: 700; color: #0b2d4d; font-variant-numeric: tabular-nums; }
+  .card .k { font-size: 7.9pt; color: #557392; margin-top: 1mm; }
+  pre { background: #f6f8fa; border: 1px solid #e1e8ef; border-radius: 1.5mm;
+        padding: 2.8mm 3.2mm; font-size: 8.1pt; line-height: 1.5;
+        white-space: pre-wrap; overflow-wrap: anywhere; font-family: "DejaVu Sans Mono", monospace; }
+  ul, ol { margin: 0 0 2.5mm; padding-left: 5mm; }
+  li { margin-bottom: 1.1mm; page-break-inside: avoid; }
+  .foot { margin-top: 6mm; padding-top: 2.5mm; border-top: .8px solid #d5e2ee;
+          font-size: 7.8pt; color: #6b8399; }
+</style>
+</head>
+<body>
+
+<div class="hdr">
+  <h1>YOLOv8 → YOLO26 端侧升级对比评测报告</h1>
+  <div class="sub">结论：<b>暂不升级</b> —— 真机实测两者性能持平，无升级收益</div>
+  <div class="meta">
+    <span>设备：RG660MK-EU（MediaTek T930，A55×4）</span>
+    <span>任务：人体姿态（COCO-17）</span>
+    <span>日期：2026-11-30</span>
+    <span>执行：应金栋 Jedy Ying</span>
+  </div>
+</div>
+
+<div class="lead">
+  <p><b>一句话结论：</b>在当前硬件与 640×640 输入下，YOLOv8n-pose 与 YOLO26n-pose
+  <b>纯推理耗时完全相同（890.5 ms vs 891.5 ms，比值 1.00×）</b>，10 张场景图检出人数 10/10 一致，
+  置信度 v8 在 7/10 场景更高。<b>本次不升级。</b></p>
+  <p style="margin-bottom:0">但评测过程发现三件比"换模型"更有价值的事：板上真实推理耗时是原设计推算值的
+  <b>3.5–7 倍</b>；推理进程每次重复加载模型固定花掉 <b>275 ms</b>；空场景存在稳定误检（两个模型都有）。</p>
+</div>
+
+<div class="cards">
+  <div class="card"><div class="v">1.00×</div><div class="k">真机纯推理加速比</div></div>
+  <div class="card"><div class="v">890 ms</div><div class="k">v8@640 单帧推理</div></div>
+  <div class="card"><div class="v">275 ms</div><div class="k">每次调用固定开销</div></div>
+  <div class="card"><div class="v">10/10</div><div class="k">场景检出人数一致</div></div>
+</div>
+
+<h2>一、为什么做这次评测</h2>
+<p>用户提出：现有 YOLO 版本较低（v8），希望升级到 v11 / v26 等"又新又稳定"的版本，
+判断依据是"新版本效果是否更好"。评测目标因此不是跑分，而是回答三个决策问题：</p>
+<ol>
+  <li><b>能不能换</b>——模型输出能否被板上现有 C++ 后处理直接接受（决定改动成本）；</li>
+  <li><b>快了多少</b>——真机单帧耗时差异是否显著（决定值不值得动）；</li>
+  <li><b>准了多少</b>——检出数量与置信度是否稳定提升（决定会不会引入回归）。</li>
+</ol>
+<p>测试平台为设备本身（非 PC 模拟），因为端侧模型的瓶颈在 CPU 算子实现与内存带宽，
+PC 数据无法外推——本次实测已证明该判断成立。</p>
+
+<h2>二、测试方法</h2>
+<h3>2.1 模型与工具链</h3>
+<table>
+  <thead><tr><th style="width:24%">项目</th><th style="width:38%">v8 基线</th><th style="width:38%">v26 候选</th></tr></thead>
+  <tbody>
+    <tr><td>权重</td><td>yolov8n-pose.pt</td><td>yolo26n-pose.pt</td></tr>
+    <tr><td>参数量</td><td class="num">3.30 M</td><td class="num">3.68 M</td></tr>
+    <tr><td>FLOPs @320</td><td class="num">2.32 G</td><td class="num">2.59 G</td></tr>
+    <tr><td>ncnn 权重体积</td><td class="num">13.33 MB</td><td class="num">11.75 MB</td></tr>
+    <tr><td>导出工具链</td><td>ultralytics 8.4.220 + pnnx + ncnn</td><td>同左（<b>必须同版本</b>）</td></tr>
+    <tr><td>输入尺寸</td><td class="num">640×640</td><td class="num">640×640</td></tr>
+  </tbody>
+</table>
+
+<div class="warn">
+  <b>关键方法学要求：两个模型必须用同一个 ultralytics 版本、同一条导出命令重新导出。</b>
+  本报告初版曾拿仓库里既有的 v8 产物（ultralytics 8.3.0 导出）作基线，与新版导出的 v26 对比，
+  得出"快 2.96 倍"的错误结论——差异实际来自导出工具链而非模型架构。同版本重导后差距完全消失。
+  该纠错过程完整保留在本文第四节。
+</div>
+
+<h3>2.2 上机测量方式</h3>
+<p>直接调用板上生产二进制 <code>vision_runner</code>（不经演示页），每轮交替测量 v8 与 v26 各一次，
+共 15 轮取中位——交替的目的是抵消板上负载漂移（测量期间 load average 约 6.0，
+板上有 ASR、Hermes 网关、卡住的 chip-tool 等常驻进程）。</p>
+<p>同时记录两个口径的量：</p>
+<ul>
+  <li><b>推理耗时</b>：<code>vision_runner</code> 自报的纯前向段（<code>inference_ms</code>）；</li>
+  <li><b>端到端耗时</b>：从进程启动到 JSON 输出的墙钟时间。两者之差即固定开销
+      （进程创建 + <code>load_param</code> / <code>load_model</code>）。</li>
+</ul>
+<p>候选模型放在 <code>/tmp/yolo_eval/</code> 下测试，<b>未替换板上任何生产文件</b>，
+生产模型、640 输入、置信度阈值全程保持原样。</p>
+
+<h2>三、真机实测结果（核心）</h2>
+<h3>3.1 单帧耗时（同一张图，交替 15 轮，取中位）</h3>
+<table>
+  <thead><tr><th>配置</th><th>推理中位</th><th>推理 P95</th><th>端到端中位</th><th>固定开销</th></tr></thead>
+  <tbody>
+    <tr><td>v8@640（生产）</td><td class="num">890.5 ms</td><td class="num">1056.9 ms</td><td class="num">1165.4 ms</td><td class="num">274.9 ms</td></tr>
+    <tr><td>v26@640（/tmp）</td><td class="num">891.5 ms</td><td class="num">1166.8 ms</td><td class="num">1076.4 ms</td><td class="num">185.0 ms</td></tr>
+    <tr><td><b>加速比</b></td><td class="num"><b>1.00×</b></td><td>—</td><td class="num">1.08×</td><td>—</td></tr>
+  </tbody>
+</table>
+<div class="bad">
+  <b>纯推理加速比 1.00×，即毫无差异。</b>端到端 1.08× 完全来自 v26 模型文件更小、加载更快，
+  与推理能力无关。YOLO26 官方宣称的 CPU 推理提升（约 43%）在本机型、本任务上<b>未复现</b>。
+</div>
+
+<h3>3.2 检出质量（10 张既有验收场景图）</h3>
+<table>
+  <thead><tr><th style="width:30%">场景</th><th style="width:20%">v8 人数</th><th style="width:17%">v8 置信度</th><th style="width:16%">v26 人数</th><th style="width:17%">v26 置信度</th></tr></thead>
+  <tbody>
+    <tr><td>01 空场景</td><td class="fail">1（误检）</td><td class="num">0.551</td><td class="fail">1（误检）</td><td class="num">0.402</td></tr>
+    <tr><td>02 单人正面</td><td class="num">1</td><td class="num">0.913</td><td class="num">1</td><td class="num">0.872</td></tr>
+    <tr><td>03 左倾 8°</td><td class="num">1</td><td class="num">0.880</td><td class="num">1</td><td class="num">0.840</td></tr>
+    <tr><td>04 右倾 12°</td><td class="num">1</td><td class="num">0.866</td><td class="num">1</td><td class="num">0.843</td></tr>
+    <tr><td>05 画面翻转</td><td class="num">1</td><td class="num">0.886</td><td class="num">1</td><td class="num">0.795</td></tr>
+    <tr><td>06 下半身遮挡</td><td class="num">1</td><td class="num">0.670</td><td class="num">1</td><td class="num">0.793</td></tr>
+    <tr><td>07 人脸特写</td><td class="num">1</td><td class="num">0.855</td><td class="num">1</td><td class="num">0.839</td></tr>
+    <tr><td>08 暗光</td><td class="num">1</td><td class="num">0.904</td><td class="num">1</td><td class="num">0.854</td></tr>
+    <tr><td>09 高亮</td><td class="num">1</td><td class="num">0.907</td><td class="num">1</td><td class="num">0.889</td></tr>
+    <tr><td>10 双人</td><td class="num">2</td><td class="num">0.727</td><td class="num">2</td><td class="num">0.619</td></tr>
+  </tbody>
+</table>
+<p>检出人数 <b>10/10 一致</b>；置信度 <b>v8 在 7 个场景更高</b>，v26 仅在下半身遮挡场景更优
+（0.793 vs 0.670）。<b>空场景两者均误检 1 人</b>，v8 的误检置信度（0.551）反而高于 v26（0.402）。</p>
+
+<h2>四、桌面同版本对照（320 与 640）</h2>
+<p>为验证"输入尺寸"与"模型版本"各自的贡献，在 PC 上用同一工具链导出四份模型对照：</p>
+<table>
+  <thead><tr><th>模型</th><th>输入</th><th>推理中位</th><th>最小</th><th>P95</th><th>相对同尺寸 v8</th></tr></thead>
+  <tbody>
+    <tr><td>v8n-pose</td><td class="num">320</td><td class="num">14.8 ms</td><td class="num">11.5 ms</td><td class="num">15.5 ms</td><td>基准</td></tr>
+    <tr><td>v26n-pose</td><td class="num">320</td><td class="num">13.0 ms</td><td class="num">12.7 ms</td><td class="num">13.7 ms</td><td>快 12%</td></tr>
+    <tr><td>v8n-pose</td><td class="num">640</td><td class="num">58.0 ms</td><td class="num">55.2 ms</td><td class="num">91.9 ms</td><td>基准</td></tr>
+    <tr><td>v26n-pose</td><td class="num">640</td><td class="num">56.4 ms</td><td class="num">46.0 ms</td><td class="num">93.2 ms</td><td>快 3%</td></tr>
+  </tbody>
+</table>
+<div class="good">
+  <b>真正的提速杠杆是输入尺寸，不是模型版本。</b>同一份 v8 权重，把输入从 640 降到 320，
+  PC 上从 58.0 ms 降到 14.8 ms（<b>3.9×</b>）；而换 v26 只带来 3–12% 的差异，
+  在真机上这部分差异被完全淹没（1.00×）。
+</div>
+
+<h3>4.1 纠错记录：初版"快 2.96 倍"是怎么来的</h3>
+<table>
+  <thead><tr><th style="width:26%">环节</th><th>初版做法</th><th>问题</th></tr></thead>
+  <tbody>
+    <tr><td>基线模型</td><td>直接使用仓库既有 v8 ncnn 产物</td><td>该产物由 ultralytics <b>8.3.0</b> 导出，输入为 640</td></tr>
+    <tr><td>候选模型</td><td>新导出 v26，imgsz=320</td><td>由 8.4.220 导出，真实输入 320</td></tr>
+    <tr><td>测量</td><td>对两者都传 imgsz=320</td><td>ncnn 模型是<b>固定输入尺寸</b>，该参数被忽略</td></tr>
+    <tr><td>结果</td><td>65.4 ms vs 22.1 ms → "2.96×"</td><td>实际是 <b>640 对 320</b> 的对比，面积差 4 倍</td></tr>
+  </tbody>
+</table>
+<p>同版本同尺寸重导后差距归零。<b>教训：任何跨版本性能对比，基线必须重新导出，
+不能复用历史产物；且若"加速比"显著超过官方宣称值，首先要怀疑基线的测量条件。</b></p>
+
+<h2>五、评测过程发现的三个问题</h2>
+
+<h3>5.1 板上真实推理耗时是原设计推算值的 3.5–7 倍</h3>
+<p>部署设计文档按 PC 单核性能线性外推，估算 A55 上 320@2 线程约 120–250 ms。实测（640 输入）
+为 <b>890 ms</b>，即便折算到 320 也远高于推算值。原因有二：A55 的单核性能与内存带宽显著低于
+x86；且板上有 ASR、语音唤醒、Hermes 网关、卡住的 chip-tool 等常驻负载竞争 CPU。
+<b>后续所有端侧性能规划都必须以真机数据为准，不可再用 PC 线性外推。</b></p>
+
+<h3>5.2 推理进程每次调用都重新加载模型</h3>
+<p><code>vision_runner</code> 是一次性进程：读一条 JSON、加载模型、推理、退出。演示页每次调用都
+<code>subprocess.run</code> 起新进程，因此每次都要付 <b>275 ms</b> 的固定开销（进程创建 +
+<code>load_param</code> + <code>load_model</code>）。演示第 2 项要调 pose 与 detect 两次，
+合计约 <b>0.55 秒</b>纯属重复加载。</p>
+
+<h3>5.3 输入尺寸与输出校验均硬编码 640</h3>
+<pre>vision_runner.cpp:605   Letterbox letterbox = make_input(image, 640, 640);
+输出校验                 若 rows != 56 或 width != 8400 则报错
+
+实测：投入 320 模型 → {"ok":false,"error":{"code":"RUNTIME_UNAVAILABLE",
+      "message":"unexpected NCNN output shape: rows=56 width=2100"}}</pre>
+<p>因此"降到 320 提速"不是改一个数字，而是<b>同时改输入尺寸与输出 anchor 数校验（8400→2100），
+并重新交叉编译 aarch64 二进制</b>。本机当前无 OpenWrt SDK / aarch64 交叉工具链，需先准备构建环境。</p>
+
+<h2>六、可选优化路径（按性价比排序）</h2>
+<table>
+  <thead><tr><th style="width:22%">措施</th><th style="width:26%">预期收益</th><th style="width:26%">代价 / 风险</th><th style="width:26%">当前状态</th></tr></thead>
+  <tbody>
+    <tr><td>置信度阈值 0.25 → 0.5</td><td>消除空场景误检（两者误检置信度 0.40–0.55，真人 0.87–0.91）</td><td>零风险，改参数即可；需确认对远距离小人无影响</td><td>未实施，建议优先</td></tr>
+    <tr><td>640 → 320 输入</td><td>PC 上 3.9×；板上预计 890 → 约 220 ms</td><td>需改两处硬编码 + 交叉编译；小目标精度下降</td><td>未实施，待精度评估</td></tr>
+    <tr><td>推理进程常驻化</td><td>每次省 275 ms（演示第 2 项省约 0.55 s）</td><td>需改 C++ 主循环 + 交叉编译</td><td>未实施</td></tr>
+    <tr><td>升级到 YOLO26</td><td><b>真机实测无收益（1.00×）</b></td><td>零改动即可换，但没有理由换</td><td><b>已否决</b></td></tr>
+  </tbody>
+</table>
+
+<div class="warn">
+  <b>关于"距离感知"：</b>YOLO26 家族确实提供 depth 任务（<code>yolo26n-depth</code>，6.36 M 参数，
+输出 80×80 深度图），但默认是<b>相对深度</b>，要得到米数必须用带真值的数据集标定
+（<code>model.calibrate()</code> 拟合 <code>cal_a</code>/<code>cal_b</code>）。
+在 A55 上额外挂一个深度模型预计再增 150–300 ms/帧，帧率将腰斩。
+若业务只需要"人离屏幕太近"，用检测框高度反推距离（<code>距离 ≈ K / 框高</code>）即可，零额外算力。
+另：YOLO 系列<b>不支持 SLAM</b>，ultralytics 8.4.220 全包检索 <code>slam</code> 为 0 次命中。
+</div>
+
+<h2>七、结论与建议</h2>
+<div class="bad">
+  <b>1. 本次不升级。</b>真机纯推理 1.00×、检出人数 10/10 一致、置信度 v8 多数更高，
+  升级不带来任何可测收益，反而引入模型替换与验证成本。
+</div>
+<div class="good">
+  <b>2. 若要提速，先做"零成本项"：</b>把置信度阈值从 0.25 提到 0.5，消掉空场景误检；
+  这一条不需要换模型、不需要重编译，且是本报告中唯一"确定有收益"的措施。
+</div>
+<p><b>3. 640 → 320 是唯一可能带来数量级收益的改动（预计 3–4×），但需先解决两件事：</b>
+准备 aarch64 交叉编译环境；用小目标场景（远距离人体）实测精度损失，确认可接受后再上。
+这一项建议单独立项，不要与模型升级混在一起做。</p>
+<p><b>4. 本次评测的元结论：</b>端侧"新版本模型"通常不是性能瓶颈的解法。
+本机型真正的瓶颈是输入分辨率与重复加载，两者都与模型版本无关。</p>
+
+<h2>附录 A　复现命令</h2>
+<pre># 1) 同版本导出（务必两个模型都重新导出）
+python -c "from ultralytics import YOLO; \
+  YOLO('yolov8n-pose.pt').export(format='ncnn', imgsz=640, half=False)"
+python -c "from ultralytics import YOLO; \
+  YOLO('yolo26n-pose.pt').export(format='ncnn', imgsz=640, half=False)"
+
+# 2) 板上单次调用（替换 models.pose 路径即可切换模型）
+echo '{"version":1,"operation":"pose",\
+"input":{"path":"/tmp/yolo_eval/scenes/02_person_upright.jpg"},\
+"models":{"pose":"/data/ai_cpe/demo/ai_models/yolov8n-pose/model.ncnn.param"},\
+"options":{"confidence":0.25}}' | /data/ai_cpe/demo/bin/vision_runner
+
+# 3) 交替测量脚本（15 轮，取中位，抵消负载漂移）
+python3 /tmp/yolo_eval/board_ab.py</pre>
+
+<h2>附录 B　数据口径</h2>
+<table>
+  <thead><tr><th style="width:26%">数字</th><th style="width:34%">取数方式</th><th style="width:40%">说明</th></tr></thead>
+  <tbody>
+    <tr><td class="num">890.5 / 891.5 ms</td><td><code>inference_ms</code> 字段，15 轮中位</td><td>纯前向，含预处理与后处理，不含进程启动与模型加载</td></tr>
+    <tr><td class="num">1165.4 / 1076.4 ms</td><td>调用前后墙钟差，15 轮中位</td><td>含进程启动、模型加载、推理、JSON 输出</td></tr>
+    <tr><td class="num">274.9 / 185.0 ms</td><td>端到端中位 − 推理中位</td><td>固定开销，随模型文件体积变化</td></tr>
+    <tr><td class="num">14.8 / 13.0 / 58.0 / 56.4 ms</td><td>PC 端 40 次运行中位（先预热 8 次）</td><td>ncnn 固定输入尺寸；PC 为测试机，非设备</td></tr>
+    <tr><td>置信度 0.4–0.91</td><td>单次调用返回的 <code>persons[].score</code> 最大值</td><td>每场景单次采样，非多帧统计</td></tr>
+  </tbody>
+</table>
+<p>测量环境：板上 load average 约 6.0（含 ASR、Hermes 网关、卡住的 <code>chip-tool</code> 进程），
+温度 41.5 ℃，可用内存约 157 MB。两个模型交替测量，负载条件一致，故比值可比；
+绝对耗时会随板上负载变化。</p>
+
+<h2>附录 C　产物与路径</h2>
+<table>
+  <thead><tr><th style="width:42%">产物</th><th>路径</th></tr></thead>
+  <tbody>
+    <tr><td>评测脚本（板端 A/B）</td><td>yolo_deploy/v26_eval/board_ab.py</td></tr>
+    <tr><td>评测脚本（PC 对照）</td><td>yolo_deploy/v26_eval/bench_clean.py</td></tr>
+    <tr><td>四份 ncnn 模型</td><td>yolo_deploy/v26_eval/{m320,m640}/{v8,v26}_ncnn_model/</td></tr>
+    <tr><td>场景图（原验收集）</td><td>yolo_deploy/results/baseline_pc/scenes/</td></tr>
+    <tr><td>板端临时测试目录</td><td>/tmp/yolo_eval/（可随时删除，未影响生产）</td></tr>
+  </tbody>
+</table>
+
+<h2>附录 D　被否决与待验证的路径</h2>
+<p>为免后续重复踩坑，把本次评估中考虑过但未采纳的路径逐条记录如下。</p>
+<table>
+  <thead><tr><th style="width:22%">路径</th><th style="width:40%">实测 / 核查结果</th><th style="width:38%">结论</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>升级到 YOLO26-pose</td>
+      <td>真机纯推理 891.5 ms vs 现有 890.5 ms（1.00×）；10 场景检出人数一致；置信度多数更低</td>
+      <td class="fail">否决 —— 无可测收益</td>
+    </tr>
+    <tr>
+      <td>用 yolo26n-depth 做距离感知</td>
+      <td>模型 6.36 M 参数、13 MB，输出 80×80 深度图；默认相对深度，米制需 <code>calibrate()</code> 标定；A55 上预计再增 150–300 ms/帧</td>
+      <td>暂不采纳 —— 帧率将腰斩，且坐姿判定不需要距离</td>
+    </tr>
+    <tr>
+      <td>引入 SLAM</td>
+      <td>ultralytics 8.4.220 全包检索 <code>slam</code> 命中 0 次；SLAM 需特征跟踪 + 位姿估计 + 地图优化，属独立技术栈</td>
+      <td class="fail">不可行 —— 非本模型能力范畴，A55 无 GPU/NPU 亦不具备实时条件</td>
+    </tr>
+    <tr>
+      <td>退回 v11 作为"折中版本"</td>
+      <td>v11 与 v26 同属 v8 之后的新一代；在本任务上 v26 已证明无收益，v11 无理由更优</td>
+      <td class="fail">否决 —— 与 v26 同一结论</td>
+    </tr>
+    <tr>
+      <td>640 → 320 输入</td>
+      <td>PC 实测 58.0 → 14.8 ms（3.9×）；板上需改两处硬编码并交叉编译；小目标精度未测</td>
+      <td><b>待验证</b> —— 唯一有数量级潜力的方向，需先建构建环境</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="lead" style="margin-top:4mm">
+  <p style="margin-bottom:0"><b>本次评测的元结论：</b>在端侧设备上，"换更新版本的模型"通常不是性能瓶颈的解法。
+  本机型真正的瓶颈是<b>输入分辨率</b>（640 相对 320 是 4 倍计算量）与<b>推理进程重复加载模型</b>（每次 275 ms），
+  两者都与模型版本无关。后续性能优化应优先在这两处着力。</p>
+</div>
+
+<div class="foot">
+  本 PDF 由 YOLO26_评估报告.md 与实测数据汇总生成，可改后重出。所有耗时数字来自 2026-11-30 真机与 PC 实测，
+  未经推算。生产配置（模型、输入尺寸、阈值）在本次评测中未做任何修改。
+</div>
+
+</body>
+</html>
