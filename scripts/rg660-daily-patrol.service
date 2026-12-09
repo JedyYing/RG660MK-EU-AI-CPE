@@ -1,0 +1,9 @@
+[Unit]
+Description=RG660MK daily patrol - 10x GET http://127.0.0.1:18099/ with self-repair
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/jedyying/scripts/rg660_daily_patrol.sh
+TimeoutStartSec=1800
+Nice=10

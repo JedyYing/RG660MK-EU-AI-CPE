@@ -1,0 +1,10 @@
+[Unit]
+Description=Run RG660MK daily patrol every day at 07:00
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

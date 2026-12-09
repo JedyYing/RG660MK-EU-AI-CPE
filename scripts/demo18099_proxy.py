@@ -2,14 +2,28 @@
 # -*- coding: utf-8 -*-
 """18099 演示代理：127.0.0.1:18099 → 板子 8099（默认走 ZeroTier，可回退局域网）
 自动注入 X-Demo-Token（从 ~/.config/rg660/demo_token 读取），浏览器无需手工带 token。
+
+2026-11-28：仅对 GET /（看板 HTML）做响应注入——在指标栏下加 2x2 信号趋势图。
+注入内容放在 cpe_trend_inject.html（可单独改，无需动本文件）；其他所有请求仍为纯字节转发，
+不改板子任何文件。板上页面若改版导致注入锚点找不到，则原样透传（页面不会坏）。
 """
 import os
 import socket
 import threading
+import time
+from urllib.parse import urlsplit
 
 LISTEN = ("127.0.0.1", 18099)
 TARGETS = [("172.25.25.224", 8099), ("192.168.1.1", 8099)]   # ZT 优先，网线在时也行
+# 后端健康缓存：某后端连续失败则进入冷却，冷却期内直接跳过，避免每次请求白等 3s 连接超时。
+# 2026-12-09：ZT 掉线时整页 3.1s，加冷却后回落到 LAN 使首字节 <50ms。
+CONNECT_TIMEOUT = 0.5          # 单次后端连接超时，原来 5s
+BACKEND_COOLDOWN = 120         # 失败后冷却秒数
+_backend = {"dead_until": {}, "last_ok": None}
 TOKEN_FILE = os.path.expanduser("~/.config/rg660/demo_token")
+PAYLOAD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpe_trend_inject.html")
+
+_payload = {"mtime": None, "css": b"", "html": b"", "js": b""}
 
 
 def token():
@@ -17,6 +31,100 @@ def token():
         return open(TOKEN_FILE, encoding="utf-8").read().strip()
     except Exception:
         return ""
+
+
+def payload():
+    """读取注入片段（按 mtime 缓存）。三个区块由标记切分。"""
+    try:
+        st = os.stat(PAYLOAD_FILE)
+        if _payload["mtime"] != st.st_mtime:
+            raw = open(PAYLOAD_FILE, "rb").read()
+            css = raw.split(b"<!-- @@CSS@@ -->", 1)[1].split(b"<!-- @@BODY@@ -->", 1)[0]
+            body = raw.split(b"<!-- @@BODY@@ -->", 1)[1].split(b"<!-- @@JS@@ -->", 1)[0]
+            js = raw.split(b"<!-- @@JS@@ -->", 1)[1]
+            _payload.update(mtime=st.st_mtime, css=css, html=body, js=js)
+    except Exception:
+        pass
+    return _payload
+
+
+def inject_html(body):
+    """在 </style> 前加样式、#cpewrap 后加图表容器、</body> 前加脚本。失败则原样返回。"""
+    p = payload()
+    if not p["html"] or b'id="sigtrend2"' in body:
+        return body
+    if b"</style>" not in body or b'<div id="cpewrap"></div>' not in body:
+        return body
+    try:
+        out = body.replace(b"</style>", p["css"] + b"\n</style>", 1)
+        out = out.replace(b'<div id="cpewrap"></div>',
+                          b'<div id="cpewrap"></div>' + p["html"], 1)
+        i = out.rfind(b"</body>")
+        if i < 0:
+            return body
+        return out[:i] + p["js"] + out[i:]
+    except Exception:
+        return body
+
+
+def rewrite_response(c, upstream, rhead, rbody):
+    """尝试注入；成功则已发送响应并返回 (True, b"")，否则返回 (False, 已读到的 body)。"""
+    p = payload()
+    if not p["html"]:
+        return False, rbody
+    lines = rhead.split(b"\r\n")
+    status = lines[0] if lines else b""
+    if b" 200 " not in status:
+        return False, rbody
+    hdrs = []
+    for ln in lines[1:]:
+        k, _, v = ln.partition(b":")
+        hdrs.append((k.strip().lower(), ln, v.strip()))
+    hmap = {k: v for k, _, v in hdrs}
+    if b"text/html" not in hmap.get(b"content-type", b"").lower():
+        return False, rbody
+    if b"content-encoding" in hmap or b"transfer-encoding" in hmap:
+        return False, rbody
+    try:
+        need = int(hmap[b"content-length"])
+    except Exception:
+        return False, rbody
+    try:
+        while len(rbody) < need:
+            d = upstream.recv(min(65536, need - len(rbody)))
+            if not d:
+                return False, rbody
+            rbody += d
+    except Exception:
+        return False, rbody
+    body = rbody[:need]
+    extra = rbody[need:]
+    new = inject_html(body)
+    if new is body:
+        return False, rbody
+    head_out = [lines[0]]
+    for k, ln, _v in hdrs:
+        if k == b"content-length":
+            head_out.append(b"Content-Length: " + str(len(new)).encode())
+        else:
+            head_out.append(ln)
+    c.sendall(b"\r\n".join(head_out) + b"\r\n\r\n" + new)
+    if extra:
+        c.sendall(extra)
+    return True, b""
+
+
+def ordered_targets():
+    """后端尝试顺序：上次成功的排第一；冷却中的跳过（全都在冷却时按原顺序兜底）。"""
+    now = time.time()
+    live = [t for t in TARGETS if _backend["dead_until"].get(t, 0) <= now]
+    if not live:
+        live = list(TARGETS)
+    last = _backend["last_ok"]
+    if last in live:
+        live.remove(last)
+        live.insert(0, last)
+    return live
 
 
 def pipe(a, b):
@@ -53,16 +161,63 @@ def handle(c):
             lines.append(b"X-Demo-Token: " + tok.encode())
         new_head = b"\r\n".join(lines) + b"\r\n\r\n"
 
-        for host, port in TARGETS:
+        # 只对看板 HTML（GET / 或 /index.html）做注入，其余请求保持纯转发
+        first = lines[0].decode("latin1", "replace").split() if lines else []
+        do_inject = False
+        if len(first) >= 2 and first[0] == "GET":
             try:
-                upstream = socket.create_connection((host, port), timeout=5)
+                path = urlsplit(first[1]).path
+            except Exception:
+                path = ""
+            do_inject = path in ("/", "/index.html")
+
+        for host, port in ordered_targets():
+            if _backend["dead_until"].get((host, port), 0) > time.time():
+                continue
+            try:
+                upstream = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
+                _backend["last_ok"] = (host, port)
+                _backend["dead_until"].pop((host, port), None)
                 break
             except Exception:
                 upstream = None
+                _backend["dead_until"][(host, port)] = time.time() + BACKEND_COOLDOWN
         if upstream is None:
             c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
             return
         upstream.sendall(new_head + rest)
+
+        if do_inject:
+            buf = b""
+            try:
+                upstream.settimeout(60)
+                while b"\r\n\r\n" not in buf and len(buf) < 1 << 20:
+                    d = upstream.recv(65536)
+                    if not d:
+                        break
+                    buf += d
+            except Exception:
+                pass
+            rhead, sep, rbody = buf.partition(b"\r\n\r\n")
+            if sep and rhead:
+                try:
+                    handled, rbody = rewrite_response(c, upstream, rhead, rbody)
+                    if handled:
+                        c.settimeout(None)
+                        upstream.settimeout(None)
+                        pipe(upstream, c)   # 正常应无剩余；keep-alive 时继续转发
+                        return
+                except Exception:
+                    pass
+            if sep and rhead:
+                c.sendall(rhead + b"\r\n\r\n" + rbody)
+            else:
+                c.sendall(buf)
+            c.settimeout(None)
+            upstream.settimeout(None)
+            pipe(upstream, c)
+            return
+
         c.settimeout(None)
         upstream.settimeout(None)
         t1 = threading.Thread(target=pipe, args=(c, upstream), daemon=True)
@@ -84,7 +239,8 @@ def main():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(LISTEN)
     srv.listen(32)
-    print("demo18099 proxy on %s:%d -> %s" % (LISTEN[0], LISTEN[1], TARGETS), flush=True)
+    print("demo18099 proxy on %s:%d -> %s (inject=%s)" % (
+        LISTEN[0], LISTEN[1], TARGETS, os.path.basename(PAYLOAD_FILE)), flush=True)
     while True:
         c, _ = srv.accept()
         threading.Thread(target=handle, args=(c,), daemon=True).start()
