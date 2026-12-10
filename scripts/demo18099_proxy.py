@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 LISTEN = ("127.0.0.1", 18099)
 TARGETS = [("172.25.25.224", 8099), ("192.168.1.1", 8099)]   # ZT 优先，网线在时也行
+# 静态/巡检页在板上 uhttpd(80)，与演示 API(8099) 是两个服务
+STATIC_TARGETS = [("192.168.1.1", 80), ("127.0.0.1", 18180)]  # 18180 = 到阿里云18080(板80)的隧道
 # 后端健康缓存：某后端连续失败则进入冷却，冷却期内直接跳过，避免每次请求白等 3s 连接超时。
 # 2026-12-09：ZT 掉线时整页 3.1s，加冷却后回落到 LAN 使首字节 <50ms。
 CONNECT_TIMEOUT = 0.5          # 单次后端连接超时，原来 5s
@@ -115,16 +117,16 @@ def rewrite_response(c, upstream, rhead, rbody):
 
 
 def ordered_targets():
-    """后端尝试顺序：上次成功的排第一；冷却中的跳过（全都在冷却时按原顺序兜底）。"""
+    """后端尝试顺序：上次成功的排第一；冷却中的排后面（全部冷却时也返回全部，做真实兜底）。"""
     now = time.time()
-    live = [t for t in TARGETS if _backend["dead_until"].get(t, 0) <= now]
-    if not live:
-        live = list(TARGETS)
+    cooled = [t for t in TARGETS if _backend["dead_until"].get(t, 0) > now]
+    live = [t for t in TARGETS if t not in cooled]
     last = _backend["last_ok"]
     if last in live:
         live.remove(last)
         live.insert(0, last)
-    return live
+    # 冷却中的排在最后，但仍然尝试一遍（网络恢复时才能自愈）
+    return live + cooled
 
 
 def pipe(a, b):
@@ -164,6 +166,7 @@ def handle(c):
         # 只对看板 HTML（GET / 或 /index.html）做注入，其余请求保持纯转发
         first = lines[0].decode("latin1", "replace").split() if lines else []
         do_inject = False
+        path = ""
         if len(first) >= 2 and first[0] == "GET":
             try:
                 path = urlsplit(first[1]).path
@@ -171,9 +174,13 @@ def handle(c):
                 path = ""
             do_inject = path in ("/", "/index.html")
 
-        for host, port in ordered_targets():
-            if _backend["dead_until"].get((host, port), 0) > time.time():
-                continue
+        # /daily* 在板上 uhttpd(80)；其余(含 /cam /snap 等演示资源)全部走 8099
+        # 例外：/cgi-bin/luci 是板上 uhttpd 的默认首页跳转目标，直接拦住，避免被带去 OpenWrt 后台
+        static_path = path.startswith("/daily")
+        targets = STATIC_TARGETS if static_path else ordered_targets()
+
+        for host, port in targets:
+            cooling = _backend["dead_until"].get((host, port), 0) > time.time()
             try:
                 upstream = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
                 _backend["last_ok"] = (host, port)
@@ -181,7 +188,9 @@ def handle(c):
                 break
             except Exception:
                 upstream = None
-                _backend["dead_until"][(host, port)] = time.time() + BACKEND_COOLDOWN
+                # 冷却中失败不再续期，避免浏览器反复刷新把冷却无限延长
+                if not cooling:
+                    _backend["dead_until"][(host, port)] = time.time() + BACKEND_COOLDOWN
         if upstream is None:
             c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
             return
