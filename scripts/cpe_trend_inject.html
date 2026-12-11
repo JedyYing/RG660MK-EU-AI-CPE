@@ -1,0 +1,225 @@
+<!-- @@CSS@@ -->
+#sigtrend{display:none!important}
+#sigtrend2{margin:8px 16px 2px;padding:10px 12px;background:#0f1a2c;border:1px solid #1f3350;border-radius:12px}
+#sigtrend2 .s2head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:#8fa6c4;margin-bottom:8px}
+#sigtrend2 .s2head b{color:#cfe0f5;font-weight:600}
+#sigtrend2 .s2grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:640px){#sigtrend2 .s2grid{grid-template-columns:1fr}}
+#sigtrend2 .s2box{min-width:0;background:#0d1829;border:1px solid #16283f;border-radius:10px;padding:8px 9px 6px}
+#sigtrend2 .s2hd{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;color:#a9bdd8;margin-bottom:6px;white-space:nowrap}
+#sigtrend2 .s2hd b{color:#cfe0f5;font-weight:600}
+#sigtrend2 .s2hd .v{font-weight:700;font-size:13px;font-variant-numeric:tabular-nums;color:#cfe0f5}
+#sigtrend2 canvas{display:block;width:100%;height:110px;border-radius:6px;background:#0a1526}
+#sigtrend2 .s2ft{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:#6f86a6;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+<!-- @@BODY@@ -->
+<div id="sigtrend2">
+  <div class="s2head"><span><b>信号趋势</b> · 最近 24 小时（板端日志）</span><span id="s2meta">读取中…</span></div>
+  <div class="s2grid">
+    <div class="s2box" title="5G RSRP：radio.jsonl 采样（1 分钟级）+ 页面实时采样，最多 24 小时">
+      <div class="s2hd"><b>5G 强度 · RSRP</b><span class="v" id="s2v_rsrp">—</span></div>
+      <canvas id="s2c_rsrp"></canvas>
+      <div class="s2ft"><span id="s2r_rsrp">—</span><span id="s2t_rsrp">—</span></div>
+    </div>
+    <div class="s2box" title="5G SINR：AT+CESQ 第 9 字段换算 + 页面实时采样，最多 24 小时">
+      <div class="s2hd"><b>5G 质量 · SINR</b><span class="v" id="s2v_sinr">—</span></div>
+      <canvas id="s2c_sinr"></canvas>
+      <div class="s2ft"><span id="s2r_sinr">—</span><span id="s2t_sinr">—</span></div>
+    </div>
+    <div class="s2box" title="WiFi 强度：iw station dump 的链路 signal（板端 1 分钟级，不叠实时点）；看板顶部「WiFi 强度」是最强天线链口径，两者不可比">
+      <div class="s2hd"><b>WiFi 强度 · 链路 RSSI</b><span class="v" id="s2v_rssi">—</span></div>
+      <canvas id="s2c_rssi"></canvas>
+      <div class="s2ft"><span id="s2r_rssi">—</span><span id="s2t_rssi">—</span></div>
+    </div>
+    <div class="s2box" title="WiFi SNR：驱动 iwpriv stainfo（按 EVM）；历史日志无此字段，由页面打开后每 10 秒采样，最多保留 24 小时">
+      <div class="s2hd"><b>WiFi 质量 · SNR</b><span class="v" id="s2v_snr">—</span></div>
+      <canvas id="s2c_snr"></canvas>
+      <div class="s2ft"><span id="s2r_snr">—</span><span id="s2t_snr">—</span></div>
+    </div>
+  </div>
+</div>
+<!-- @@JS@@ -->
+<script>
+(function(){
+  if(window.__sigTrend2Init) return;
+  window.__sigTrend2Init=true;
+  var COL={rsrp:'#7fb7ff',sinr:'#31d17a',rssi:'#ffd479',snr:'#c792ea'};
+  var UNIT={rsrp:'dBm',sinr:'dB',rssi:'dBm',snr:'dB'};
+  var MINSPAN={rsrp:8,sinr:6,rssi:8,snr:6};   // y 轴最小跨度，避免 1~2 dB 抖动占满画布
+  var KEY='rg660_wifi_snr_v2';
+  var srv={rsrp:[],sinr:[],rssi:[],snr:[]};   // 板上历史
+  var live={rsrp:[],sinr:[],rssi:[],snr:[]};  // 页面实时采样（SNR 存 localStorage）
+  var lastPush={rsrp:0,sinr:0,rssi:0,snr:0};
+  var snrDirty=false;
+  function okPt(p){return p&&p.length===2&&isFinite(p[0])&&isFinite(p[1]);}
+  try{
+    var raw=localStorage.getItem(KEY);
+    if(raw){var a=JSON.parse(raw); if(a instanceof Array){live.snr=a.filter(okPt);}}
+  }catch(e){}
+  function saveSnr(){try{localStorage.setItem(KEY,JSON.stringify(live.snr));}catch(e){}}
+  setInterval(function(){if(snrDirty){snrDirty=false;saveSnr();}},20000);
+  window.addEventListener('pagehide',saveSnr);
+  function prune(k,now){
+    var cut=now-86400, a=live[k];
+    while(a.length&&a[0][0]<cut) a.shift();
+    if(a.length>9000) live[k]=a.slice(-9000);
+  }
+  function merged(k){
+    var s=srv[k], l=live[k];
+    if(!s.length) return l;
+    var lastS=s[s.length-1][0], out=s.slice();
+    for(var i=0;i<l.length;i++) if(l[i][0]>lastS) out.push(l[i]);
+    return out;
+  }
+  function fmtT(t){var d=new Date(t*1000);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);}
+  function fmtTS(t){var d=new Date(t*1000);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)+':'+('0'+d.getSeconds()).slice(-2);}
+  function fmtD(t){var d=new Date(t*1000);return ('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);}
+  function fmtSpan(a,b){var da=new Date(a*1000),db=new Date(b*1000);
+    if(da.toDateString()===db.toDateString()) return ((b-a)<600?fmtTS(a)+'–'+fmtTS(b):fmtT(a)+'–'+fmtT(b));
+    return fmtD(a)+' '+fmtT(a)+'→'+fmtD(b)+' '+fmtT(b);}
+  function fmtDur(sec){
+    if(sec>=3600) return Math.round(sec/3600)+'h';
+    if(sec>=60) return Math.round(sec/60)+'m';
+    return Math.round(sec)+'s';
+  }
+  function fmtN(v){return (Math.abs(v)>=100)?v.toFixed(0):v.toFixed(1);}
+  function draw(cv,pts,color,emptyText,minSpan){
+    if(!cv) return null;
+    var dpr=window.devicePixelRatio||1;
+    var W=Math.max(180,cv.clientWidth||180), H=Math.max(80,cv.clientHeight||110);
+    var pw=Math.round(W*dpr), ph=Math.round(H*dpr);
+    if(cv.width!==pw||cv.height!==ph){cv.width=pw;cv.height=ph;}
+    var ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,W,H); ctx.fillStyle='#0a1526'; ctx.fillRect(0,0,W,H);
+    var padL=34,padR=6,padT=9,padB=15, iw=W-padL-padR, ih=H-padT-padB;
+    if(!pts||pts.length<2){
+      ctx.fillStyle='#5f7594'; ctx.font='11px sans-serif'; ctx.textAlign='left'; ctx.textBaseline='middle';
+      ctx.fillText(pts&&pts.length?'数据不足…':(emptyText||'暂无数据'),padL,padT+ih/2);
+      return null;
+    }
+    var t0=pts[0][0],t1=pts[pts.length-1][0]; if(t1<=t0) t1=t0+1;
+    var lo=Infinity,hi=-Infinity,i;
+    for(i=0;i<pts.length;i++){var v=+pts[i][1]; if(v<lo)lo=v; if(v>hi)hi=v;}
+    var lo0=lo,hi0=hi;                       // 实测极值，页脚显示用（不含留白）
+    if(hi-lo<0.5){hi+=0.5;lo-=0.5;}
+    var pad=(hi-lo)*0.18; lo-=pad; hi+=pad;
+    if(minSpan&&hi-lo<minSpan){var mid=(lo+hi)/2; lo=mid-minSpan/2; hi=mid+minSpan/2;}
+    function X(t){return padL+iw*((t-t0)/(t1-t0));}
+    function Y(v){return padT+ih*(1-(v-lo)/(hi-lo));}
+    ctx.font='9.5px ui-monospace,Consolas,monospace'; ctx.textAlign='left'; ctx.textBaseline='middle';
+    for(var g=0;g<=2;g++){
+      var vv=hi-(hi-lo)*g/2, yy=padT+ih*g/2;
+      ctx.strokeStyle='rgba(127,183,255,.10)'; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(padL,yy); ctx.lineTo(W-padR,yy); ctx.stroke();
+      ctx.fillStyle='#5c7292'; ctx.fillText(fmtN(vv),2,yy);
+    }
+    ctx.fillStyle='#5c7292'; ctx.textBaseline='alphabetic';
+    ctx.textAlign='left'; ctx.fillText('-'+fmtDur(t1-t0),padL,H-3);
+    ctx.textAlign='right';
+    ctx.fillText((Date.now()/1000-t1<=300)?'现在':fmtT(t1),W-padR,H-3);
+    var segs=[],seg=[];
+    for(i=0;i<pts.length;i++){
+      if(seg.length&&pts[i][0]-seg[seg.length-1][0]>600){segs.push(seg);seg=[];}
+      seg.push(pts[i]);
+    }
+    if(seg.length) segs.push(seg);
+    segs.forEach(function(sg){
+      if(sg.length<2) return;
+      var grd=ctx.createLinearGradient(0,padT,0,padT+ih);
+      grd.addColorStop(0,color+'40'); grd.addColorStop(1,color+'04');
+      ctx.beginPath(); ctx.moveTo(X(sg[0][0]),padT+ih);
+      sg.forEach(function(p){ctx.lineTo(X(p[0]),Y(p[1]));});
+      ctx.lineTo(X(sg[sg.length-1][0]),padT+ih); ctx.closePath();
+      ctx.fillStyle=grd; ctx.fill();
+    });
+    ctx.strokeStyle=color; ctx.lineWidth=1.8; ctx.lineJoin='round'; ctx.lineCap='round';
+    segs.forEach(function(sg){
+      if(sg.length<2){ctx.beginPath();ctx.fillStyle=color;ctx.arc(X(sg[0][0]),Y(sg[0][1]),2.2,0,Math.PI*2);ctx.fill();return;}
+      ctx.beginPath();
+      sg.forEach(function(p,k){if(k===0)ctx.moveTo(X(p[0]),Y(p[1]));else ctx.lineTo(X(p[0]),Y(p[1]));});
+      ctx.stroke();
+    });
+    var last=pts[pts.length-1];
+    ctx.beginPath(); ctx.fillStyle=color; ctx.arc(X(last[0]),Y(last[1]),2.6,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#0a1526'; ctx.lineWidth=1; ctx.stroke();
+    return {lo:lo0,hi:hi0,t0:t0,t1:t1};
+  }
+  var EMPTY={rsrp:'暂无历史',sinr:'暂无历史',rssi:'暂无历史',snr:'积累中…'};
+  function apply(k){
+    var pts=merged(k);
+    var r=draw(document.getElementById('s2c_'+k),pts,COL[k],EMPTY[k],MINSPAN[k]);
+    var rg=document.getElementById('s2r_'+k), tm=document.getElementById('s2t_'+k);
+    if(!rg||!tm) return;
+    if(!r){rg.textContent='—'; tm.textContent=(pts&&pts.length)?('仅 '+pts.length+' 点'):'—'; return;}
+    rg.textContent='实测 '+fmtN(r.lo)+' ~ '+fmtN(r.hi)+' '+UNIT[k];
+    tm.textContent=fmtSpan(r.t0,r.t1);
+    if(pts&&pts.length) setVal(k,pts[pts.length-1][1]);   // 头部数字与曲线最后一点同口径
+  }
+  function setVal(k,v){
+    var e=document.getElementById('s2v_'+k);
+    if(!e||v===null||v===undefined||!isFinite(v)) return;
+    e.textContent=v+' '+UNIT[k]; e.style.color=COL[k];
+  }
+  function renderAll(){for(var k in live) apply(k);}
+  function pushLive(k,now,v){
+    if(v===null||v===undefined||!isFinite(v)) return;
+    if(now-lastPush[k]<10) return;
+    lastPush[k]=now;
+    live[k].push([Math.round(now),Math.round(+v*10)/10]);
+    prune(k,now);
+    if(k==='snr') snrDirty=true;
+    apply(k);
+  }
+  var _fetch=window.fetch;
+  if(_fetch){
+    window.fetch=function(u,o){
+      var p=_fetch.apply(window,arguments);
+      try{
+        var url=(typeof u==='string')?u:((u&&u.url)||'');
+        if(url.indexOf('/state')!==-1){
+          p.then(function(r){
+            try{ r.clone().json().then(onState).catch(function(){}); }catch(e){}
+          }).catch(function(){});
+        }
+      }catch(e){}
+      return p;
+    };
+  }
+  function onState(j){
+    var c=j&&j.cpe; if(!c) return;
+    setVal('rsrp',c.rsrp);
+    setVal('sinr',(c.sinr!==undefined&&c.sinr!==null)?c.sinr:c.rsrq);
+    setVal('snr',c.snr_wifi);
+    var now=Date.now()/1000;
+    pushLive('rsrp',now,c.rsrp);
+    pushLive('sinr',now,(c.sinr!==undefined&&c.sinr!==null)?c.sinr:c.rsrq);
+    // WiFi 强度不叠实时点：/state 的 rssi_best 是最强天线链口径，与历史链路 signal 差 10~15 dB，
+    // 混进同一条线会造出假台阶（2026-11-30 实测 -39 vs -53）。
+    pushLive('snr',now,c.snr_wifi);
+  }
+  function loadHistory(){
+    _fetch('/signal_history',{cache:'no-store'}).then(function(r){
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(d){
+      var f=d.five_g||{}, w=d.wifi||{};
+      if(f.rsrp instanceof Array) srv.rsrp=f.rsrp.filter(okPt);
+      if(f.sinr instanceof Array) srv.sinr=f.sinr.filter(okPt);
+      if(w.rssi instanceof Array) srv.rssi=w.rssi.filter(okPt);
+      // 2026-12-11：补上 WiFi SNR 历史数据。此前遗漏该行，SNR 曲线只靠实时采样
+      // （/state 的 snr_wifi 近期恒为整数 30），画出来是一条直线。
+      if(w.snr instanceof Array) srv.snr=w.snr.filter(okPt);
+      setMeta('历史 '+(d.generated?fmtT(d.generated):fmtT(Date.now()/1000)));
+      renderAll();
+    }).catch(function(){
+      var m=document.getElementById('s2meta'); if(m) m.textContent='历史读取失败';
+    });
+  }
+  function setMeta(t){var m=document.getElementById('s2meta'); if(m) m.textContent=t;}
+  var rt=null;
+  window.addEventListener('resize',function(){
+    if(rt) clearTimeout(rt);
+    rt=setTimeout(renderAll,250);
+  });
+  renderAll(); loadHistory(); setInterval(loadHistory,45000);
+})();
+</script>
