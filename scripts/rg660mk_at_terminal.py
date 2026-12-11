@@ -45,23 +45,38 @@ class Client:
         self.host = None
         self.f = None
 
-    def connect(self):
-        for host in CANDIDATES:
-            try:
-                s = socket.create_connection((host, BOARD_PORT), timeout=4)
-                s.settimeout(120)
-                f = s.makefile("rwb")
-                banner = f.readline().decode("utf-8", "replace").strip()
-                self.sock, self.host, self.f = s, host, f
-                print("%s✓ 已连接 %s:7001%s" % (G, host, X))
-                if banner:
-                    print("%s  %s%s" % (D, banner, X))
-                return True
-            except Exception as e:
-                last = e
+    def connect(self, quiet=False):
+        """连板子 7001。带重试：No route to host / EHOSTUNREACH 多是网线瞬时抖动，
+        单次失败不代表板子挂了（2026-12-11 实案：报错后几秒再连就恢复正常）。"""
+        last = None
+        for attempt in range(3):
+            for host in CANDIDATES:
+                try:
+                    s = socket.create_connection((host, BOARD_PORT), timeout=5)
+                    s.settimeout(120)
+                    f = s.makefile("rwb")
+                    banner = f.readline().decode("utf-8", "replace").strip()
+                    self.sock, self.host, self.f = s, host, f
+                    print("%s✓ 已连接 %s:7001%s" % (G, host, X))
+                    if banner:
+                        print("%s  %s%s" % (D, banner, X))
+                    return True
+                except Exception as e:
+                    last = e
+                    if not quiet:
+                        print("%s  第%d次尝试 %s 失败: %s%s" % (D, attempt + 1, host, e, X))
+            if attempt < 2:
+                print("%s  2 秒后重试…%s" % (D, X))
+                time.sleep(2)
+
         print("%s✗ 连不上 AT Agent (7001)%s" % (R, X))
         print("%s  %s%s" % (D, last, X))
-        print("%s  提示：先在板子上跑 sh /tmp/start_at_agent.sh%s" % (D, X))
+        if "No route to host" in str(last):
+            print("%s  诊断：板子网络层不通（USB 网卡丢链路或板子重启中），不是 AT 本身的问题。%s" % (Y, X))
+            print("%s        稍等 30 秒重开本程序；若一直如此，插拔 USB 网卡。%s" % (Y, X))
+        elif "timed out" in str(last):
+            print("%s  诊断：端口 7001 无应答 = AT Agent 没在跑。%s" % (Y, X))
+            print("%s        ssh root@192.168.1.1 'sh /data/ai_cpe/tools/start_at_agent.sh'%s" % (Y, X))
         return False
 
     def send(self, payload):
