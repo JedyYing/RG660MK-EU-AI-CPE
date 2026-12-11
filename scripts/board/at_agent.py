@@ -123,7 +123,7 @@ PROBE_SEQ = [
 
 def handle(conn, addr):
     log("connect %s" % (addr,))
-    conn.settimeout(300)
+    conn.settimeout(3600)   # 空终端挂着不操作也不该被踢（原 300s，5 分钟就断，客户端会 Broken pipe）
     buf = b""
     try:
         method, detail = locate_at_port()

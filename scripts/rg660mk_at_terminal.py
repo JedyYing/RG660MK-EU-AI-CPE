@@ -79,17 +79,29 @@ class Client:
             print("%s        ssh root@192.168.1.1 'sh /data/ai_cpe/tools/start_at_agent.sh'%s" % (Y, X))
         return False
 
-    def send(self, payload):
+    def send(self, payload, _retry=True):
+        """发送一条请求。连接被 Agent 端 300s 空闲超时断开后自动重连并重发一次
+        （2026-12-11 实案：闲置 5 分钟后发命令得 Broken pipe / 无响应）。"""
         if not self.f:
-            return None
+            if not self.connect(quiet=True):
+                return None
         try:
             self.f.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
             self.f.flush()
             line = self.f.readline()
             if not line:
-                return None
+                raise ConnectionError("连接已被对端关闭")
             return json.loads(line.decode("utf-8", "replace"))
         except Exception as e:
+            if _retry:
+                print("%s  连接已失效(%s)，自动重连…%s" % (D, type(e).__name__, X))
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
+                self.sock = self.f = None
+                if self.connect(quiet=True):
+                    return self.send(payload, _retry=False)
             print("%s✗ 请求失败: %s%s" % (R, e, X))
             return None
 
@@ -111,9 +123,18 @@ def cmd_at(cli, cmd):
     if out:
         for ln in out.splitlines():
             print("  " + ln)
+        if "CME ERROR: 4" in out and lower_startswith_q(cmd):
+            print("%s  ⓘ Quectel 专有命令(Q*系列)在 mipc 通道上不支持，属正常。%s" % (Y, X))
+            print("%s    替代：信号用 AT+CSQ / AT+C5GREG?，频段看 s 或 p%s" % (Y, X))
     else:
         print("%s  (空响应)%s" % (D, X))
     print("%s  [%s %sms]%s" % (D, meta.get("method", "?"), meta.get("elapsed_ms", "?"), X))
+
+
+def lower_startswith_q(cmd):
+    """Q 系专有命令（QNWINFO/QENG/QCAINFO/QCSQ…）在 mipc 通道走不通。"""
+    import re as _re
+    return bool(_re.match(r"(?i)AT\+Q[A-Z]", cmd.strip()))
 
 
 def cmd_probe(cli):
