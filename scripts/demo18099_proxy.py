@@ -14,6 +14,9 @@ import time
 from urllib.parse import urlsplit
 
 LISTEN = ("127.0.0.1", 18099)
+# 额外监听端口：18099 在你的 Chrome 里有历史污染（地址栏/缓存指向 /cgi-bin/luci），
+# 换一个干净端口可彻底绕开。两个端口服务完全相同的代理。
+EXTRA_PORTS = [18098]
 # 2026-12-11：移除废弃的 ZeroTier 地址 172.25.25.224（用户已不用 ZT）。
 # 保留它会带来两个问题：① 每次请求白等 0.5s 超时；② 该 IP 若被其它设备占用，
 # 请求会被转到陌生设备的 8099，出现「演示页变成 OpenWrt LuCI」的假象。
@@ -158,6 +161,23 @@ def handle(c):
             if not d:
                 return
             head += d
+        # 诊断/兜底：若浏览器带着历史上污染过的路径（/cgi-bin/luci 等）访问根域，
+        # 直接 302 回干净的根路径，避免用户被困在 LuCI 页面。
+        _fp = ""
+        _fl0 = ""
+        try:
+            _fl0 = head.split(b"\r\n")[0].decode("latin1", "replace")
+        except Exception:
+            pass
+        if "/cgi-bin/" in _fl0 and ("GET " in _fl0 or "POST " in _fl0):
+            try:
+                c.sendall(b"HTTP/1.1 302 Found\r\n"
+                          b"Location: /\r\n"
+                          b"Content-Length: 0\r\n"
+                          b"Connection: close\r\n\r\n")
+                return
+            except Exception:
+                return
         head_only = head.split(b"\r\n\r\n", 1)[0]
         rest = head.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in head else b""
         tok = token()
@@ -247,15 +267,20 @@ def handle(c):
 
 
 def main():
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(LISTEN)
-    srv.listen(32)
-    print("demo18099 proxy on %s:%d -> %s (inject=%s)" % (
-        LISTEN[0], LISTEN[1], TARGETS, os.path.basename(PAYLOAD_FILE)), flush=True)
-    while True:
-        c, _ = srv.accept()
-        threading.Thread(target=handle, args=(c,), daemon=True).start()
+    def serve(addr):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(addr)
+        srv.listen(32)
+        print("demo proxy on %s:%d -> %s (inject=%s)" % (
+            addr[0], addr[1], TARGETS, os.path.basename(PAYLOAD_FILE)), flush=True)
+        while True:
+            c, _ = srv.accept()
+            threading.Thread(target=handle, args=(c,), daemon=True).start()
+
+    for p in EXTRA_PORTS:
+        threading.Thread(target=serve, args=((LISTEN[0], p),), daemon=True).start()
+    serve(LISTEN)
 
 
 if __name__ == "__main__":
