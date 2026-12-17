@@ -19,12 +19,35 @@ try:
 except ImportError:
     accent_correct = None
 
+# 轻量 NLU：同义词、模糊匹配、ASR 纠错、置信度。
+try:
+    import nlu
+except ImportError:
+    nlu = None
+
+# 小型意图+槽位模型（高置信度才接管规则未命中的句子）
+try:
+    from tiny_nlu.nlu_model import SmallNLU
+    _small_nlu = SmallNLU()
+except Exception as _e:
+    _small_nlu = None
+    print("[NLU_MODEL] unavailable: %s" % type(_e).__name__, flush=True)
+
 # 真 VAD 语音端点检测（流式、说完即停）。vad.py 与本脚本同目录；
 # 缺失时回退到固定时长录音 record()，保证降级环境也能跑。
 try:
     import vad
 except ImportError:
     vad = None
+
+# 增强 VAD（2026-12-10）：自适应噪声底 + 谱平坦度，用于命令端点。
+# 文档 V1.1 第 5 页要求换 Silero，但本机 sherpa-onnx 无 VAD 接口、
+# aarch64+OpenWrt 上 onnxruntime 无可装 wheel，故先用多特征 VAD 顶上，
+# 把 RMS+ZCR 的误触发压下去；vad_model 可得时只需替换 vad_adaptive.detect()。
+try:
+    import vad_adaptive
+except ImportError:
+    vad_adaptive = None
 
 sys.path.insert(0, "/data/ai_cpe")
 from local_tts import synthesize as local_synthesize  # noqa: E402
@@ -219,8 +242,8 @@ HARD_TIMEOUT_SECS = 60     # 60 秒仍无结果 -> 终止本轮并播"我还没�
 WAIT_PROMPT_TEXT = "请稍等。"
 GIVEUP_TEXT = "我还没有学会这个问题。"
 
-TIME_PATTERN = re.compile(r"^(?:请问|告诉我|帮我查一下)?(?:今天|现在|都|那|在)?(?:是)?(?:几点(?:钟)?(?:了)?|几月几[日号]|几号|星期几|周几|什么日期|什么时间|日期|时间)(?:了|呢|呀|啊|吗)?$")
-WEATHER_KEYS = ["天气", "气温", "温度", "下雨", "下雪", "几度", "冷不冷", "热不热"]
+TIME_PATTERN = re.compile(r"^(?:请问|告诉我|帮我查一下)?(?:今天|现在|都|那|在)?(?:是)?(?:几点(?:钟)?(?:了)?|几月几[日号]|几号|星期几|周几|什么日期|什么时间|什么日子|日期|时间)(?:了|呢|呀|啊|吗)?$")
+WEATHER_KEYS = ["天气", "气温", "温度", "下雨", "下雪", "几度", "冷不冷", "热不热", "湿度", "空气质量"]
 
 # ---- L1 实时行情(设计文档 §2.1 L1「实时联网」,与天气处理器同款形状)----
 QUOTE_URL = "https://qt.gtimg.cn/q="
@@ -235,6 +258,9 @@ STOCK_ALIASES = {
     "移远通信": "sh603236", "移远通讯": "sh603236", "一元通信": "sh603236", "亿元通信": "sh603236",
     "以远通信": "sh603236", "以远通讯": "sh603236", "宜远通信": "sh603236",
     "意远通信": "sh603236", "义远通信": "sh603236", "一远通信": "sh603236",
+    # 2026-11-25 现场日志新增：ASR 对“移远”的常见误听
+    "怡远通信": "sh603236", "以变通信": "sh603236", "已远通信": "sh603236",
+    "亿远通信": "sh603236", "依远通信": "sh603236", "易远通信": "sh603236",
     "上证指数": "sh000001", "上证综指": "sh000001", "沪指": "sh000001",
     "深证成指": "sz399001", "创业板指": "sz399006", "沪深300": "sh000300", "科创50": "sh000688",
 }
@@ -487,10 +513,29 @@ def _paraformer_oneshot(path):
             pass
 
 
+def _wav_rms(path):
+    """快速计算 WAV 的 RMS，用于拦住纯静音导致的 ASR 幻觉。"""
+    try:
+        import audioop
+        with wave.open(path) as w:
+            frames = w.readframes(w.getnframes())
+            width = w.getsampwidth()
+        if not frames:
+            return 0
+        return audioop.rms(frames, width)
+    except Exception:
+        return None
+
+
 def transcribe_paraformer(path):
     """Paraformer 引擎：优先常驻服务（ws://127.0.0.1:6006，毫秒级）；
     服务不可用时回退单次调用（慢但可用）。失败返回 ''（与 whisper 语义一致）。"""
     started = time.monotonic()
+    rms = _wav_rms(path)
+    # 纯静音片段常被 ASR 幻觉成“我们不知道/没有”等；低能量直接判空。
+    if rms is not None and rms < 30:
+        print("[ASR-PF] silence rms=%s" % rms, flush=True)
+        return ""
     try:
         try:
             return to_simplified(_paraformer_ws_once(path))
@@ -612,6 +657,17 @@ def _normalize_calc(text):
     text = re.sub(r"^一家一等(?:一集|[于於]几)$", "一加一等于几", text)
     t = re.sub(r"等一[節节]$", "等于几", text)
     t = _cn_num_replace(t)
+    # 中文数字转换会把“一下”变成“1下”，先清掉前缀残留
+    t = re.sub(r"^(?:1下|一下)", "", t)
+    # 常见口语幂运算：3的平方、2的10次方（指数限制 0–10，避免大数）
+    t = re.sub(r"(\d+)(?:的|得)平方", lambda m: "%s*%s" % (m.group(1), m.group(1)), t)
+    t = re.sub(r"(\d+)(?:的|得)立方", lambda m: "%s*%s*%s" % (m.group(1), m.group(1), m.group(1)), t)
+    def _pow_rep(m):
+        base, exp = int(m.group(1)), int(m.group(2))
+        if 0 <= exp <= 10:
+            return "*".join([str(base)] * exp) if exp else "1"
+        return m.group(0)
+    t = re.sub(r"(\d+)(?:的|得)(\d+)次方", _pow_rep, t)
     # 多字运算符优先（乘以/除以），避免被单字 乘/除 抢先替换（2026-11-23）
     t = t.replace("乘以", "*").replace("除以", "/")
     for k, v in _CN_OP.items():
@@ -620,7 +676,7 @@ def _normalize_calc(text):
         t = t.replace(k, v)
     # 去掉"等于几/是多少/等于多少/得多少/结果"等尾巴与空白
     t = re.sub(r"(?:等[於于]?|=|得)(?:多少|几|是多少)?$|(?:是多少|多少|结果)$", "", t)
-    t = re.sub(r"^(?:请问|帮我算|算一下|计算)", "", t)
+    t = re.sub(r"^(?:请问|帮我算(?:一下|1下)?|算一下|计算|1下|一下)", "", t)
     t = t.replace(" ", "").replace("（", "(").replace("）", ")")
     return t
 
@@ -1425,6 +1481,110 @@ def extract_city(text):
     return None
 
 
+# SG885G 上的 NLU HTTP 服务；失败时回退到本机 tiny_nlu
+SG_NLU_URL = os.environ.get("SG_NLU_URL", "http://172.25.25.240:18094/nlu")
+
+
+def _small_nlu_route(text):
+    """优先本机模型；SG885G 服务作为远程备用/验证。
+
+    远程 ZT 路径实测约 1.5s，不能作为语音主路径；本机约 10ms。
+    设置 SG_NLU_FIRST=1 可临时强制远程优先（仅测试用）。
+    """
+    force_remote = os.environ.get("SG_NLU_FIRST", "0") == "1"
+    if not force_remote and _small_nlu is not None:
+        try:
+            label, meta = _small_nlu.route(text)
+            if label and label != "LOW_CONFIDENCE":
+                return label, meta
+        except Exception:
+            pass
+    if SG_NLU_URL:
+        try:
+            url = SG_NLU_URL + "?text=" + urllib.parse.quote(text)
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                data = json.load(resp)
+            label = data.get("intent")
+            meta = data.get("meta") or {}
+            if label and label != "LOW_CONFIDENCE":
+                meta = dict(meta)
+                meta["runtime"] = "sg885g"
+                return label, meta
+        except Exception:
+            pass
+    if not force_remote and _small_nlu is not None:
+        try:
+            return _small_nlu.route(text)
+        except Exception:
+            return None
+    return None
+
+
+def _small_nlu_classify(text):
+    """小型模型 fallback：只在原规则/NLU 补强都没命中时调用。
+
+    高置信度才返回可执行意图；CHAT 映射为 LLM_OR_HERMES，低置信度返回 None。
+    """
+    if len(text) < 4:
+        return None
+    try:
+        label, meta = _small_nlu_route(text)
+    except Exception:
+        return None
+    if label == "LOW_CONFIDENCE":
+        return None
+    conf = meta.get("confidence", 0.0)
+    slots = meta.get("slots") or {}
+    base = {"nlu_confidence": conf, "nlu_source": "small_model",
+            "nlu_runtime": meta.get("runtime", "local")}
+    if label == "CHAT":
+        return "LLM_OR_HERMES", dict(base)
+    if label == "DEVICE_CONTROL":
+        # 安全闸：小模型不能把“没有没有”之类噪声判成灯控；必须有灯相关的明确词。
+        if "灯" not in text:
+            return None
+        action = slots.get("action")
+        if action not in ("on", "off", "status"):
+            action = "on" if "开" in text else ("off" if "关" in text else "status")
+        out = dict(base)
+        out.update({"tool": "control_bulb", "action": action})
+        return "DEVICE_CONTROL", out
+    if label == "WEATHER":
+        if not any(k in text for k in WEATHER_KEYS):
+            return None
+        out = dict(base)
+        out["city"] = slots.get("city")
+        return "WEATHER", out
+    if label == "STOCK_QUOTE":
+        if not any(k in text for k in STOCK_KEYS) and not any(k in text for k in STOCK_ALIASES) and not slots.get("stock"):
+            return None
+        out = dict(base)
+        out["query"] = text
+        return "STOCK_QUOTE", out
+    if label == "LOCAL_DATE_TIME":
+        if not (TIME_HEAD.match(text) or re.search(r"几点|时间|日期|星期|几号|周几", text)):
+            return None
+        return "LOCAL_DATE_TIME", dict(base)
+    if label == "LOCAL_CALCULATOR":
+        expr = is_calc(text)
+        if expr:
+            out = dict(base)
+            out["expr"] = expr
+            return "LOCAL_CALCULATOR", out
+        return None
+    if label == "PHOTO":
+        if not any(k in text for k in ("拍照", "照相", "拍张", "拍个", "照一张", "照张")):
+            return None
+        out = dict(base)
+        out["tool"] = "take_photo"
+        return "DEVICE_CONTROL", out
+    if label == "VISION":
+        if not any(k in text for k in ("画面", "摄像头", "有人吗", "看看", "看一眼", "看见什么", "在干什么", "在做什么")):
+            return None
+        return "VLM_VIEW", dict(base)
+    return None
+
+
 def classify(text, _accent_tried=False):
     """纯逻辑意图分类(无副作用,可离线测试)。返回 (intent, slots)。
     优先级(设计文档 §2.2): DEVICE_CONTROL > WEATHER > LOCAL_DATE_TIME > LOCAL_CALCULATOR > (LLM兜底) > HERMES
@@ -1433,6 +1593,13 @@ def classify(text, _accent_tried=False):
     text = to_simplified(text).strip().strip("，,。!！?？ ")
     if not text:
         return "EMPTY", {}
+    # 轻量 NLU 预处理：先修正常见 ASR 形近误听，再做同义词/模糊补强。
+    nlu_fixes = []
+    if nlu is not None:
+        text, nlu_fixes = nlu.correct_asr(text)
+        text = nlu.normalize(text)
+        if nlu_fixes:
+            print("[NLU] asr_fix=%r" % (nlu_fixes,), flush=True)
     # 1. 设备控制(最高优先级): 灯泡 / 拍照 / 检测
     if "灯" in text:
         action = "on" if "开" in text else ("off" if "关" in text else "status")
@@ -1478,6 +1645,24 @@ def classify(text, _accent_tried=False):
     expr = is_calc(text)
     if expr:
         return "LOCAL_CALCULATOR", {"expr": expr}
+    # 4b. 轻量 NLU 补强：同义词、模糊匹配、常见 ASR 纠错后的意图。
+    #     只补规则未命中的部分；命中后仍由 dispatch 统一执行。
+    if nlu is not None:
+        hit = nlu.match_intent(text)
+        if hit:
+            _intent, _slots = hit
+            _slots = dict(_slots)
+            _slots.setdefault("nlu_fixes", nlu_fixes)
+            return _intent, _slots
+    # 4c. 小型意图+槽位模型兜底：只在规则/NLU 都没命中时使用；
+    #     置信度不足或模型缺失时保持原 LLM/澄清路径。
+    _model_hit = _small_nlu_classify(text)
+    if _model_hit:
+        _intent, _slots = _model_hit
+        _slots = dict(_slots)
+        _slots.setdefault("nlu_fixes", nlu_fixes)
+        print("[NLU_MODEL] %r -> %s %.3f" % (text, _intent, _slots.get("nlu_confidence", 0)), flush=True)
+        return _intent, _slots
     # 5. 新疆口音近音纠错(设计 §6.3): 前面都没命中时,才尝试把疑似"口音误识别的
     #    控制命令"拉回已知设备命令,再分类一次。只在此兜底位置触发 => 标准普通话
     #    已在上面命中的意图绝不会被纠错改写,保护基线不退化(设计 §2)。
@@ -1495,7 +1680,11 @@ def classify(text, _accent_tried=False):
     # 本地快速回“请再说一下”体验更好（已知指令如“开灯/几点/坐姿”都在前面已命中）。
     if len(text) <= 3:
         return "EMPTY", {}
-    return "LLM_OR_HERMES", {}
+    return "LLM_OR_HERMES", {
+        "nlu_confidence": 0.0,
+        "nlu_source": "none",
+        "nlu_fixes": nlu_fixes,
+    }
 
 
 def dispatch(intent, slots, text):
@@ -1688,10 +1877,20 @@ def _hermes_turn_handler(clean, turn):
 
 def _local_turn_handler(clean, turn):
     from offline_agent import run
+    from model_mode import get_mode
     if needs_live_data(clean):
         return "当前为离线模式，不能查询实时天气或行情。"
     # 普通知识问答无需模型生成工具JSON；设备请求仍严格走受限Agent。
-    intent, _ = classify(clean)
+    intent, slots = classify(clean)
+    mode = get_mode()
+    # 第 4 步：无大模型模式不做 LLM 兜底；低置信度请求澄清。
+    if intent == 'EMPTY':
+        return ""
+    if intent == 'LLM_OR_HERMES' and mode == 'cpu-local':
+        cand = slots.get('nlu_candidate')
+        if cand:
+            return "我听到的意图不太确定（可能是%s），请再说一遍。" % cand
+        return "这个我还没完全听懂；当前是无大模型模式，请换个说法。"
     tool_words = ('照片', '图片', '相册', '视觉', '人脸', '坐姿', '摄像', '视频',
                   '网络', '选网', '存储', '文件', 'NAS', 'CasaOS', '灯', '设备')
     if intent == 'LLM_OR_HERMES' and not any(word.lower() in clean.lower() for word in tool_words):
@@ -1702,6 +1901,15 @@ def _local_turn_handler(clean, turn):
             return '本地模型暂不可用，没有调用云端。'
     if intent == 'LOCAL_DATE_TIME':
         return get_time_now()
+    # NLU 已明确识别出的设备控制/计算/视觉任务，直接走统一 dispatch，
+    # 不再让 offline_agent 的旧正则重判一遍（否则“把客厅灯打开”这类同义说法会漏掉）。
+    if intent in ('DEVICE_CONTROL', 'LOCAL_CALCULATOR', 'VLM_VIEW'):
+        try:
+            reply, need = dispatch(intent, slots, clean)
+            if reply:
+                return reply
+        except Exception as e:
+            print("[NLU] dispatch error: %s" % str(e)[:120], flush=True)
     result = run(clean)
     reply = (result or {}).get("reply") or "本地任务未完成。"
     return reply
@@ -1713,23 +1921,99 @@ def _turn_handler(clean, turn):
 
 
 def main():
+    if os.path.isfile("/data/ai_cpe/streaming/enabled"):
+        from streaming.stream_wake import run
+        return run(sys.modules[__name__])
     print("voice_assistant started: rec=%s play=%s vad=%s asr=%s" % (REC_DEV, PLAY_DEV, vad is not None, ASR_ENGINE), flush=True)
     try:
         open("/tmp/voice_hb", "w").write(str(int(time.time())))
     except Exception:
         pass
     asleep = False  # 休眠态：只认完整"你好小皮"才启动（用户 2026-09-21 流程要求）
+
+    # ---- 连续 KWS 监听（文档 V1.1 · P1）----
+    # 旧逻辑：VAD 切句 → 存 WAV → 送 KWS，切早了会吃掉"皮"、切晚了混入杂音。
+    # 新逻辑：连续消费全部音频、滑动窗送 KWS，命中后用缓冲回读，不依赖切句质量。
+    # 用 VOICE_CONTINUOUS_KWS=0 可一键回退到旧的 VAD 切句路径。
+    _ckws = None
+    if os.environ.get("VOICE_CONTINUOUS_KWS", "1") == "1":
+        try:
+            import wake_listener as _wl
+            _ckws = _wl.WakeListener(dev=REC_DEV).start()
+            print("[CKWS] continuous KWS enabled: %s" % _ckws.dev, flush=True)
+        except Exception as _e:
+            print("[CKWS] init failed (%s: %s), fallback to VAD-path"
+                  % (type(_e).__name__, _e), flush=True)
+            _ckws = None
+
     while True:
-        # IDLE/休眠: VAD 监听唤醒词（流式端点检测，说完即停；无人说话则持续等待）
-        # 唤醒收尾等待 800ms；固定确认语音在部署时预热到本地。
+        # IDLE/休眠: 监听唤醒词
+        if wait_muted():
+            if _ckws:
+                _ckws.pause()
+            time.sleep(0.3)
+            continue
+
+        if _ckws is not None:
+            # —— 连续 KWS 路径 ——
+            if _ckws.health().get("paused"):
+                _ckws.resume()
+            _hit = _ckws.wait(timeout=1.0)
+            if not _hit:
+                # 心跳：让 voice_guard 知道采音在推进
+                try:
+                    open("/tmp/voice_hb", "w").write(str(int(time.time())))
+                except Exception:
+                    pass
+                continue
+            print(">>> CKWS HIT %r %dms" % (_hit.keyword, _hit.kws_ms), flush=True)
+            vlog("ckws_hit", kw=_hit.keyword, ms=_hit.kws_ms)
+            # 把命中前后的音频落盘，便于复核（含回读窗口，保命令首字）
+            try:
+                with wave.open("/tmp/voice_wake_hit.wav", "wb") as _w:
+                    _w.setnchannels(1)
+                    _w.setsampwidth(2)
+                    _w.setframerate(16000)
+                    _w.writeframes(_hit.audio)
+            except Exception:
+                pass
+            # KWS 已命中唤醒词，直接进入命令录音（不再走 ASR 兜底）
+            _ckws.pause()
+            if not vad_record("/tmp/voice_rec.wav", max_s=5,
+                              start_wait_s=3.0, end_sil_ms=700):
+                # 只有唤醒词、没有后续命令 → 应答"在呢"
+                text = _hit.keyword
+            else:
+                text = transcribe("/tmp/voice_rec.wav", use_prompt=False) or ""
+                # 若命令里自带唤醒词，去掉
+                text = strip_wake(text) or text
+            print("[CKWS] cmd=%r" % text, flush=True)
+        else:
+            # —— 旧 VAD 路径（回退用）——
+            # 尾部静音放宽到 1400ms：容忍“你好…小皮”中间的停顿（用户反馈第一遍常被切掉）
+            if not vad_record("/tmp/voice_rec.wav", max_s=5, start_wait_s=86400, end_sil_ms=700):
+                continue
+        # 取证：每次 VAD 切出的片段都留一份，便于事后用 KWS/ASR 复核
+        # 为什么：不落盘就无法判断"没听到"还是"切错了"；保留最近 30 个
+        try:
+            import shutil as _shutil, glob as _glob, os as _os
+            _cap = "/tmp/va_cap_%d.wav" % int(time.time() * 1000)
+            _shutil.copy("/tmp/voice_rec.wav", _cap)
+            _old = sorted(_glob.glob("/tmp/va_cap_*.wav"))
+            for _f in _old[:-30]:
+                try:
+                    _os.remove(_f)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         if wait_muted():
             continue
-        # 尾部静音放宽到 1400ms：容忍“你好…小皮”中间的停顿（用户反馈第一遍常被切掉）
-        if not vad_record("/tmp/voice_rec.wav", max_s=5, start_wait_s=86400, end_sil_ms=700):
-            continue
-        if wait_muted():
-            continue
-        if asleep:
+        # 连续 KWS 路径已在上面的分支里确定了 text（KWS 命中 + 命令录音），
+        # 这里直接跳到统一的收尾处理，不再走旧的 ASR 兜底判定。
+        if _ckws is not None:
+            pass
+        elif asleep:
             # 休眠态：KWS 只认完整“你好小皮”（keywords_wakeonly 表里只有完整称呼），其余一律静默无视。
             if not kws_hit("/tmp/voice_rec.wav", KWS_WAKEONLY_FILE):
                 _t = transcribe("/tmp/voice_rec.wav", use_prompt=False)
@@ -1829,6 +2113,18 @@ def main():
             clean = strip_wake(t)
             if not clean:
                 break          # 静默退场
+            # 2026-12-07 用户追 4 次无响应：ASR 把“你好小皮”截成“你好小”，
+            # strip_wake 剥掉“你好”后只剩“小”(1 个汉字) -> 被下面的 drop_short 静默丢弃，
+            # 用户体感 = 喊了几次完全没反应。规则：只要原始文本 t 命中了唤醒词族
+            # （含被截断的“你好小/你好小p”），就当作“又在喊它”，重播应答并重置对话计时。
+            if is_wake(t):
+                # clean 只剩唤醒词的残渣（如“你好小平”剥成“小平”、“你好小”剥成“小”）
+                # 就当作“又在喊它”，绝不能送 LLM 当命令（否则会答非所问）
+                if re.fullmatch(r"[\u4e00-\u9fff]?小?[平皮屁批披提蹄陈晨成城平下]?", clean):
+                    vlog("rewake", asr=t, clean=clean)
+                    print("[rewake] 截断唤醒词 %r -> 应答并继续听" % t[:24], flush=True)
+                    speak("在呢")
+                    continue
             # 2026-11-06 用户定稿：连续对话内“任意话题”都回答，不再按本地意图过滤。
             # 只保留极短语气词过滤（“嗯/啊”这类噪声），避免环境音触发一轮空对话。
             if len(re.findall(r"[\u4e00-\u9fff]", clean)) < 2:
