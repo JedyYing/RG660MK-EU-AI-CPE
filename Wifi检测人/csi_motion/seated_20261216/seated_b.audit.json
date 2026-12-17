@@ -1,0 +1,51 @@
+{
+  "start": "2026-12-16T18:58:30.188761+08:00",
+  "records": 16558,
+  "duration_s": 75,
+  "last_s": 74.912136196,
+  "missing_seconds": [],
+  "epochs": 375,
+  "max_read_gap_ms": 266.22,
+  "zero_fw": 16558,
+  "non64": 0,
+  "by_tx_rx": {
+    "0/0": {
+      "n": 2092,
+      "median_rssi": -88.0
+    },
+    "0/1": {
+      "n": 2088,
+      "median_rssi": -35.0
+    },
+    "0/2": {
+      "n": 2082,
+      "median_rssi": -41.0
+    },
+    "0/3": {
+      "n": 2078,
+      "median_rssi": -41.0
+    },
+    "1/0": {
+      "n": 2069,
+      "median_rssi": -88
+    },
+    "1/1": {
+      "n": 2058,
+      "median_rssi": -35.0
+    },
+    "1/2": {
+      "n": 2051,
+      "median_rssi": -41
+    },
+    "1/3": {
+      "n": 2040,
+      "median_rssi": -41.0
+    }
+  },
+  "threshold": 0.06,
+  "states": {
+    "calibrating": 15,
+    "quiet": 60
+  },
+  "motion_seconds": []
+}

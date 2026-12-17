@@ -1,0 +1,367 @@
+--- a/common/cmm_cfg.c
++++ b/common/cmm_cfg.c
+@@ -12777,19 +12777,6 @@
+ 
+ 	prCSIInfo->ExpTs_offset = prCSIInfo->usr_offset/CSI_TS_FILTER_RATIO;
+ 
+-#ifdef CSI_TS_FALLBACK_SUPPORT
+-	/* CSI PATCH: 用户态未配置 TS 过滤（usr_offset==0）时直接推包，不进比较。
+-	 * 否则 expected_TS = cur_TS + 0，比较退化为
+-	 *   u4TimeStamp < (cur_TS - 0)  → 对乱序/相等的时间戳会误丢包。
+-	 * 保持与原逻辑一致：首个包或同一 chain 仍然直接推。 */
+-	if (prCSIInfo->usr_offset == 0
+-		|| prCSIInfo->cur_TS == 0
+-		|| prCSIInfo->cur_TS == csi_data->u4TimeStamp) {
+-		wlanPushCSIData(pAd, csi_data);
+-		prCSIInfo->cur_TS = csi_data->u4TimeStamp;
+-		return 0;
+-	}
+-#endif
+ 
+ 	/*	|-------------------usr_offset--------------|*/
+ 	/*	--------------------------|--ExpTs_offset---|---ExpTs_offset---|*/
+@@ -12816,8 +12803,116 @@
+ 	return -1;
+ }
+ 
++/* T930 diagnostic mode. CSI=1-1-16-0 selects passive timing.
++ * CSI=1-1-16-200 enables bounded restart after 200 ms of silence.
++ * Keep the public CSI_DATA_T layout and firmware timestamp unchanged. */
++#include <linux/timekeeping.h>
++#include <linux/mutex.h>
++struct csi_session {
++    RTMP_ADAPTER *owner;
++    u64 stamp[CSI_RING_SIZE], last_ns, request_ns;
++    unsigned long pushes, overruns, restarts;
++    UINT32 delay_ms;
++    UINT8 band;
++};
++static struct csi_session csi_sessions[3];
++static DEFINE_MUTEX(csi_cmd_lock);
++
++static struct csi_session *csi_lookup(RTMP_ADAPTER *ad)
++{
++    unsigned int i = hc_get_hw_band_idx(ad);
++    return i < ARRAY_SIZE(csi_sessions) ? &csi_sessions[i] : NULL;
++}
++
++void csi_session_end(RTMP_ADAPTER *ad)
++{
++    struct csi_session *st = csi_lookup(ad);
++    if (!st)
++        return;
++    mutex_lock(&csi_cmd_lock);
++    NdisAcquireSpinLock(&ad->rCSIInfo.CSIBufferLock);
++    if (st->owner == ad)
++        WRITE_ONCE(st->owner, NULL);
++    NdisReleaseSpinLock(&ad->rCSIInfo.CSIBufferLock);
++    mutex_unlock(&csi_cmd_lock);
++}
++
++void csi_session_config(RTMP_ADAPTER *ad, struct CMD_CSI_CONTROL_T *cmd)
++{
++    struct csi_session *st = csi_lookup(ad);
++    struct timespec64 now;
++    mutex_lock(&csi_cmd_lock);
++    csi_clean_ring_buffer(ad);
++    if (st) {
++        NdisAcquireSpinLock(&ad->rCSIInfo.CSIBufferLock);
++        if (st->owner == ad)
++            WRITE_ONCE(st->owner, NULL);
++        if (!st->owner && cmd->ucMode == CSI_CONTROL_MODE_START &&
++            cmd->ucCfgItem == CSI_PROC && cmd->ucValue1 == 16 &&
++            (cmd->ucValue2 == 0 || cmd->ucValue2 == 200)) {
++            memset(st, 0, sizeof(*st));
++            st->delay_ms = cmd->ucValue2;
++            st->band = cmd->BandIdx;
++            ktime_get_raw_ts64(&now);
++            st->request_ns = timespec64_to_ns(&now);
++            cmd->ucValue1 = 0;
++            cmd->ucValue2 = 0;
++            WRITE_ONCE(st->owner, ad);
++        }
++        NdisReleaseSpinLock(&ad->rCSIInfo.CSIBufferLock);
++    }
++    mutex_unlock(&csi_cmd_lock);
++}
++
++void csi_counters(RTMP_ADAPTER *ad, unsigned long *out)
++{
++    struct csi_session *st = csi_lookup(ad);
++    if (st && READ_ONCE(st->owner) == ad) {
++        out[0] = READ_ONCE(st->pushes);
++        out[1] = READ_ONCE(st->overruns);
++        out[2] = READ_ONCE(st->restarts);
++    }
++}
++
++/* Only while a timed proc reader is polling. Never flush pending samples. */
++bool csi_poll_empty(RTMP_ADAPTER *ad)
++{
++    struct csi_session *st = csi_lookup(ad);
++    struct CSI_INFO_T *info = &ad->rCSIInfo;
++    struct CMD_CSI_CONTROL_T cmd = {0};
++    struct timespec64 ts;
++    u64 now, last;
++    bool retry = false, empty = false;
++    if (!st || READ_ONCE(st->owner) != ad || READ_ONCE(info->u4CSIBufferUsed))
++        return false;
++    mutex_lock(&csi_cmd_lock);
++    NdisAcquireSpinLock(&info->CSIBufferLock);
++    if (st->owner == ad && info->CSI_report_mode == CSI_PROC &&
++        info->csi_wdev && !info->u4CSIBufferUsed) {
++        empty = true;
++        ktime_get_raw_ts64(&ts);
++        now = timespec64_to_ns(&ts);
++        last = max(st->last_ns, st->request_ns);
++        if (st->delay_ms && st->restarts < 750 && now > last &&
++            now - last >= (u64)st->delay_ms * 1000000) {
++            st->request_ns = now;
++            st->restarts++;
++            cmd.BandIdx = st->band;
++            cmd.ucMode = CSI_CONTROL_MODE_START;
++            retry = true;
++        }
++    }
++    NdisReleaseSpinLock(&info->CSIBufferLock);
++    if (retry)
++        HW_CSI_CTRL(ad, &cmd);
++    mutex_unlock(&csi_cmd_lock);
++    return empty;
++}
++
+ bool wlanPushCSIData(RTMP_ADAPTER *pAd, struct CSI_DATA_T *prCSIData)
+ {
++    struct timespec64 now;
++    struct csi_session *st = csi_lookup(pAd);
+ 	struct CSI_INFO_T *prCSIInfo = &(pAd->rCSIInfo);
+ 
+ 	if (prCSIInfo->csi_wdev == NULL) {
+@@ -12833,7 +12928,14 @@
+ 
+ 	NdisAcquireSpinLock(&prCSIInfo->CSIBufferLock);
+ 
+-	/* Put the CSI data into CSI event queue */
++	if (st && READ_ONCE(st->owner) == pAd) {
++        ktime_get_raw_ts64(&now);
++        st->last_ns = timespec64_to_ns(&now);
++        st->pushes++;
++        if (prCSIInfo->u4CSIBufferUsed == CSI_RING_SIZE)
++            st->overruns++;
++    }
++    /* Put the CSI data into CSI event queue */
+ 	if (prCSIInfo->u4CSIBufferUsed != 0) {
+ 		prCSIInfo->u4CSIBufferTail++;
+ 		prCSIInfo->u4CSIBufferTail %= CSI_RING_SIZE;
+@@ -12859,7 +12961,9 @@
+ 		prCSIInfo->u4CSIBufferHead %= CSI_RING_SIZE;
+ 	}
+ 
+-	os_move_mem(&(prCSIInfo->arCSIBuffer[prCSIInfo->u4CSIBufferTail]),
++	if (st && READ_ONCE(st->owner) == pAd)
++        st->stamp[prCSIInfo->u4CSIBufferTail] = st->last_ns;
++    os_move_mem(&(prCSIInfo->arCSIBuffer[prCSIInfo->u4CSIBufferTail]),
+ 		prCSIData, sizeof(struct CSI_DATA_T));
+ 
+ 	NdisReleaseSpinLock(&prCSIInfo->CSIBufferLock);
+@@ -12869,8 +12973,15 @@
+ 	return TRUE;
+ }
+ 
++bool csi_pop_timed(RTMP_ADAPTER *, struct CSI_DATA_T *, u64 *);
+ bool wlanPopCSIData(RTMP_ADAPTER *pAd, struct CSI_DATA_T *prCSIData)
+ {
++    return csi_pop_timed(pAd, prCSIData, NULL);
++}
++
++bool csi_pop_timed(RTMP_ADAPTER *pAd, struct CSI_DATA_T *prCSIData, u64 *ns)
++{
++    struct csi_session *st = csi_lookup(pAd);
+ 	struct CSI_INFO_T *prCSIInfo = &pAd->rCSIInfo;
+ 	NdisAcquireSpinLock(&prCSIInfo->CSIBufferLock);
+ 
+@@ -12882,7 +12993,9 @@
+ 		return FALSE;
+ 	}
+ 
+-	os_move_mem(prCSIData,
++	if (ns && st && READ_ONCE(st->owner) == pAd)
++        *ns = st->stamp[prCSIInfo->u4CSIBufferHead];
++    os_move_mem(prCSIData,
+ 		&(prCSIInfo->arCSIBuffer[prCSIInfo->u4CSIBufferHead]),
+ 		sizeof(struct CSI_DATA_T));
+ 
+--- a/ap/ap_cfg.c
++++ b/ap/ap_cfg.c
+@@ -28367,8 +28367,8 @@
+ 	if (prCSICtrl->ucMode == CSI_CONTROL_MODE_STOP ||
+ 		prCSICtrl->ucMode == CSI_CONTROL_MODE_START) {
+ 
+-		/*clear the CSI buffer*/
+-		csi_clean_ring_buffer(pAd);
++		extern void csi_session_config(RTMP_ADAPTER *, struct CMD_CSI_CONTROL_T *);
++        csi_session_config(pAd, prCSICtrl);
+ 
+ 		if (prCSICtrl->ucMode == CSI_CONTROL_MODE_STOP) {
+ 			/*reset csi wdev*/
+--- a/os/linux/rt_proc.c
++++ b/os/linux/rt_proc.c
+@@ -35,6 +35,10 @@
+ 
+ #ifdef CFG_SUPPORT_CSI
+ 
++extern bool csi_pop_timed(RTMP_ADAPTER *, struct CSI_DATA_T *, u64 *);
++extern bool csi_poll_empty(RTMP_ADAPTER *);
++extern void csi_counters(RTMP_ADAPTER *, unsigned long *);
++extern void csi_session_end(RTMP_ADAPTER *);
+ #define CSI_PROC_ROOT			"wlan"
+ #define PROC_CSI_DATA_NAME		"csi_data"
+ #define PROC_CSI_DBG_NAME		"csi_debug"
+@@ -112,6 +116,11 @@
+ 	mt_proc_show(seq, "report_mode: %s\n", (csi_mode == CSI_PROC)?"PROC" : "NETLINK");
+ 
+ 	mt_proc_show(seq, "csi_fw_version: %03d\n", prCSIInfo->FWVer);
++    {
++        unsigned long n[3] = {0};
++        csi_counters(pAd, n);
++        mt_proc_show(seq, "csi_v3: pushes=%lu overruns=%lu restarts=%lu\n", n[0], n[1], n[2]);
++    }
+ 
+ 	mt_proc_show(seq, "csi_buffer_cnt: used(%d)-total(%d)\n", prCSIInfo->u4CSIBufferUsed, CSI_RING_SIZE);
+ 
+@@ -211,7 +220,8 @@
+ 
+ 	UINT_8 *temp = NULL;
+ 	struct CSI_DATA_T *rTmpCSIData = NULL;
+-	UINT_32 u4CopySize = 0;
++	u64 stamp_ns = 0;
++    UINT_32 u4CopySize = 0;
+ 	UINT_32 u4StartIdx = 0;
+ 	INT_32 i4Pos = 0;
+ 	struct CSI_INFO_T *prCSIInfo = NULL;
+@@ -235,7 +245,9 @@
+ 		"temp NULL pointer!!!\n");
+ 		return -1;
+ 	}
+-	/* alloc mem for CSIData */
++	if (!prCSIInfo->bIncomplete && csi_poll_empty(pAd))
++        return -EAGAIN;
++    /* alloc mem for CSIData */
+ 	os_alloc_mem_suspend(NULL, (UCHAR **)&rTmpCSIData, sizeof(struct CSI_DATA_T));
+ 
+ 	if (!rTmpCSIData) {
+@@ -258,9 +270,19 @@
+ 		*for reading.
+ 		*/
+ 		os_zero_mem(temp, Max_Stream_Bytes);
+-		if (wlanPopCSIData(pAd, rTmpCSIData)) {
++		if (csi_pop_timed(pAd, rTmpCSIData, &stamp_ns)) {
+ 			i4Pos = procCSIDataPrepare(temp,
+ 				prCSIInfo, rTmpCSIData);
++            if (stamp_ns && i4Pos >= 6 && i4Pos <= Max_Stream_Bytes - 11) {
++                __le64 ns = cpu_to_le64(stamp_ns);
++                __le16 size = cpu_to_le16(i4Pos + 11 - 6);
++                temp[i4Pos++] = 0xe1;
++                temp[i4Pos++] = 8;
++                temp[i4Pos++] = 0;
++                memcpy(temp + i4Pos, &ns, sizeof(ns));
++                i4Pos += sizeof(ns);
++                memcpy(temp + 4, &size, sizeof(size));
++            }
+ 		}
+ 
+ 		/*reading the CSI data from 0 byte*/
+@@ -378,6 +400,7 @@
+ 
+ int csi_proc_deinit(RTMP_ADAPTER *pAd)
+ {
++    csi_session_end(pAd);
+ 	if (!csi_proc_dir) {
+ 		MTWF_DBG(pAd, DBG_CAT_CHN, CATCHN_CSI, DBG_LVL_ERROR, "csi_proc_dir is NULL!\n");
+ 		return -1;
+--- a/chip/mcu/andes_mt.c
++++ b/chip/mcu/andes_mt.c
+@@ -5713,19 +5713,6 @@
+ 				goto out;
+ 			}
+ 			currnet_data->u4TimeStamp = le2cpu32(*((UINT_32 *)prCSITlvData->aucbody));
+-#ifdef CSI_TS_FALLBACK_SUPPORT
+-			/* CSI PATCH: 固件上报的 TS 恒为 0 时，用内核单调时间填充。
+-			 * 原因：common/cmm_cfg.c 的 csi_timestamp_filter() 以 u4TimeStamp 判断
+-			 * 是否推包；TS 恒 0 会让 0 < (expected_TS - offset/10) 恒成立，
+-			 * 导致绝大多数包被判「太早」丢弃（现场表现为 30%~70% 漏采、序列断裂）。
+-			 * 用内核时间戳替代可恢复过滤器的正常判断。 */
+-			if (currnet_data->u4TimeStamp == 0) {
+-				struct timespec64 __ts;
+-				ktime_get_real_ts64(&__ts);
+-				currnet_data->u4TimeStamp =
+-					(UINT_32)(__ts.tv_sec * 1000 + __ts.tv_nsec / 1000000);
+-			}
+-#endif
+ 			break;
+ 		case CSI_EVENT_PKT_SN:
+ 			if (prCSITlvData->body_len != sizeof(UINT_32)) {
+@@ -5736,22 +5723,6 @@
+ 			}
+ 
+ 			currnet_data->pkt_sn = (UINT_16)le2cpu32(*((UINT_32 *)prCSITlvData->aucbody));
+-#ifdef CSI_TS_FALLBACK_SUPPORT
+-			/* CSI PATCH: 固件 TLV 里的 PPDU SN 实际只有 8 位（0~255 循环），
+-			 * 上面的 (UINT_16) 强转只扩大容器、不扩大数值，跨 burst 必然重复，
+-			 * 无法唯一标识包。这里在驱动侧加全局计数拼到高字节，得到 16 位，
+-			 * 可覆盖 65536 包，单次人体检测窗口足够。 */
+-			{
+-				static UINT_8  g_csi_sn_last = 0;
+-				static UINT_32 g_csi_sn_hi   = 0;
+-				UINT_8 fw_sn = (UINT_8)(currnet_data->pkt_sn & 0xff);
+-
+-				if (fw_sn != (UINT_8)(g_csi_sn_last + 1))
+-					g_csi_sn_hi++;          /* 检测到跨 burst / 丢包 */
+-				g_csi_sn_last = fw_sn;
+-				currnet_data->pkt_sn = (UINT_16)((g_csi_sn_hi << 8) | fw_sn);
+-			}
+-#endif
+ 			break;
+ 		case CSI_EVENT_BW_SEG:
+ 			if (prCSITlvData->body_len != sizeof(UINT_32)) {
+--- a/chip/mcu/cmm_fw_uni_event.c
++++ b/chip/mcu/cmm_fw_uni_event.c
+@@ -5355,17 +5355,6 @@
+ 				goto out;
+ 			}
+ 			currnet_data->u4TimeStamp = le2cpu32(*((UINT_32 *)prCSITlvData->aucbody));
+-#ifdef CSI_TS_FALLBACK_SUPPORT
+-			/* CSI PATCH: 同 andes_mt.c —— 固件 TS 恒为 0 时用内核时间填充。
+-			 * 注意本文件与 chip/mcu/andes_mt.c 是两套并存的 FW 事件解析路径，
+-			 * 实测本平台（fw 022 / MT7992）走的是本文件这条，两处都要改。 */
+-			if (currnet_data->u4TimeStamp == 0) {
+-				struct timespec64 __ts;
+-				ktime_get_real_ts64(&__ts);
+-				currnet_data->u4TimeStamp =
+-					(UINT_32)(__ts.tv_sec * 1000 + __ts.tv_nsec / 1000000);
+-			}
+-#endif
+ 			break;
+ 		case CSI_EVENT_PKT_SN:
+ 			if (prCSITlvData->body_len != sizeof(UINT_32)) {
+@@ -5376,20 +5365,6 @@
+ 			}
+ 
+ 			currnet_data->pkt_sn = (UINT_16)le2cpu32(*((UINT_32 *)prCSITlvData->aucbody));
+-#ifdef CSI_TS_FALLBACK_SUPPORT
+-			/* CSI PATCH: 同 andes_mt.c —— 固件 PPDU SN 仅 8 位，
+-			 * 驱动侧加全局计数拼高字节得到 16 位，跨 burst 可区分。 */
+-			{
+-				static UINT_8  g_csi_sn_last2 = 0;
+-				static UINT_32 g_csi_sn_hi2   = 0;
+-				UINT_8 fw_sn2 = (UINT_8)(currnet_data->pkt_sn & 0xff);
+-
+-				if (fw_sn2 != (UINT_8)(g_csi_sn_last2 + 1))
+-					g_csi_sn_hi2++;
+-				g_csi_sn_last2 = fw_sn2;
+-				currnet_data->pkt_sn = (UINT_16)((g_csi_sn_hi2 << 8) | fw_sn2);
+-			}
+-#endif
+ 			break;
+ 		case CSI_EVENT_BW_SEG:
+ 			if (prCSITlvData->body_len != sizeof(UINT_32)) {

@@ -1,0 +1,7 @@
+report_mode: DISABLE
+empty_a
+3154 packets transmitted, 3109 received, 1.42676% packet loss, time 74991ms
+rtt min/avg/max/mdev = 1.778/22.250/147.143/19.960 ms, pipe 5
+empty_b
+3151 packets transmitted, 3110 received, 1.30117% packet loss, time 74988ms
+rtt min/avg/max/mdev = 1.694/22.335/141.333/20.473 ms, pipe 5

@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="426" viewBox="0 0 1000 426">
+<rect width="100%" height="100%" fill="#fafbfc"/>
+<g font-family="sans-serif" font-size="15" fill="#1b3549">
+<text x="28" y="31">RG660MK  /  2.4 GHz CSI    ·    80 秒实测    ·    走动时段按通知与自计时估算</text>
+<rect x="145" y="55" width="150" height="177" fill="#e2e8f0"/>
+<rect x="445" y="55" width="200" height="177" fill="#c4efdb"/>
+<text x="163" y="78">静止校准</text>
+<text x="468" y="78">约 20 秒真人走动</text>
+<text x="25" y="127">变化分数</text>
+<rect x="145" y="232" width="800" height="1" fill="#c6d1db"/>
+<text x="100" y="236">0</text>
+<rect x="145" y="172.0" width="800" height="1" fill="#c6d1db"/>
+<text x="100" y="176.0">0.1</text>
+<rect x="145" y="112.0" width="800" height="1" fill="#c6d1db"/>
+<text x="100" y="116.0">0.2</text>
+<polyline points="150,183.05 160,216.87 170,222.28 180,223.12 190,220.12 200,216.09 210,220.63 220,216.91 230,220.47 240,218.43 250,221.35 260,210.82 270,219.50 280,221.39 290,220.64 300,221.24 310,223.97 320,206.95 330,193.62 340,222.83 350,224.16 360,183.66 370,222.85 380,223.88 390,223.37 400,179.59 410,224.19 420,224.84 430,223.32 440,223.11 450,132.74 460,145.80 470,162.25 480,174.24 490,183.02 500,189.79 510,152.81 520,188.41 530,169.23 540,147.02 550,165.81 560,117.42 570,160.24 580,90.25 590,160.35 600,167.85 610,162.25 620,166.21 630,172.71 640,180.23 650,163.92 660,116.56 670,109.75 680,153.14 690,154.35 700,213.51 710,181.37 720,213.82 730,200.87 740,210.87 750,204.54 760,208.57 770,217.47 780,172.24 790,173.64 800,192.59 810,169.74 820,158.86 830,214.88 840,177.30 850,158.23 860,129.27 870,135.18 880,92.37 890,189.35 900,217.61 910,219.35 920,219.90 930,223.23 940,223.55" fill="none" stroke="#125da0" stroke-width="2"/>
+<text x="25" y="271">板上实时</text>
+<rect x="145" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="155" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="165" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="175" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="185" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="195" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="205" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="215" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="225" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="235" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="245" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="255" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="265" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="275" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="285" y="253" width="10" height="24" fill="#e2e8f0"/>
+<rect x="295" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="305" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="315" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="325" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="335" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="345" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="355" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="365" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="375" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="385" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="395" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="405" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="415" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="425" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="435" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="445" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="455" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="465" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="475" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="485" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="495" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="505" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="515" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="525" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="535" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="545" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="555" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="565" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="575" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="585" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="595" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="605" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="615" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="625" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="635" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="645" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="655" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="665" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="675" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="685" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="695" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="705" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="715" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="725" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="735" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="745" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="755" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="765" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="775" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="785" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="795" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="805" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="815" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="825" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="835" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="845" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="855" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="865" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="875" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="885" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="895" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="905" y="253" width="10" height="24" fill="#cb532c"/>
+<rect x="915" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="925" y="253" width="10" height="24" fill="#cfe1eb"/>
+<rect x="935" y="253" width="10" height="24" fill="#cfe1eb"/>
+<text x="25" y="316">调参回放</text>
+<rect x="145" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="155" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="165" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="175" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="185" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="195" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="205" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="215" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="225" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="235" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="245" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="255" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="265" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="275" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="285" y="298" width="10" height="24" fill="#e2e8f0"/>
+<rect x="295" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="305" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="315" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="325" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="335" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="345" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="355" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="365" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="375" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="385" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="395" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="405" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="415" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="425" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="435" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="445" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="455" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="465" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="475" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="485" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="495" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="505" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="515" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="525" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="535" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="545" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="555" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="565" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="575" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="585" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="595" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="605" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="615" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="625" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="635" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="645" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="655" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="665" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="675" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="685" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="695" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="705" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="715" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="725" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="735" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="745" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="755" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="765" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="775" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="785" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="795" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="805" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="815" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="825" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="835" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="845" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="855" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="865" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="875" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="885" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="895" y="298" width="10" height="24" fill="#cb532c"/>
+<rect x="905" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="915" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="925" y="298" width="10" height="24" fill="#cfe1eb"/>
+<rect x="935" y="298" width="10" height="24" fill="#cfe1eb"/>
+<text x="141" y="348">0</text>
+<text x="241" y="348">10</text>
+<text x="341" y="348">20</text>
+<text x="441" y="348">30</text>
+<text x="541" y="348">40</text>
+<text x="641" y="348">50</text>
+<text x="741" y="348">60</text>
+<text x="841" y="348">70</text>
+<text x="941" y="348">80</text>
+<text x="959" y="348">秒</text>
+<rect x="145" y="380" width="20" height="14" fill="#cb532c"/>
+<text x="173" y="393">检测到活动</text>
+<rect x="310" y="380" width="20" height="14" fill="#cfe1eb"/>
+<text x="340" y="393">静止</text>
+<text x="470" y="393">回程和落座时间未知，第 65–76 秒的报警待核实。</text>
+</g></svg>

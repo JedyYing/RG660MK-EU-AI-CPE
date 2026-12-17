@@ -1,0 +1,7 @@
+report_mode: DISABLE
+seated_a
+3569 packets transmitted, 3552 received, 0.476324% packet loss, time 74992ms
+rtt min/avg/max/mdev = 1.875/7.211/197.291/9.263 ms, pipe 7
+seated_b
+3549 packets transmitted, 3547 received, 0.0563539% packet loss, time 74989ms
+rtt min/avg/max/mdev = 2.034/7.262/145.046/8.594 ms, pipe 5
