@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
     const SherpaOnnxVoiceActivityDetector *vad = SherpaOnnxCreateVoiceActivityDetector(&v, 15);
     if (!vad || !kws) return 3;
     const SherpaOnnxOnlineStream *stream = NULL;
+    const SherpaOnnxOnlineStream *lamp = NULL;
     setbuf(stdout, NULL);
     putchar('R');
     int mode;
@@ -47,18 +48,34 @@ int main(int argc, char **argv) {
             putchar('R');
             continue;
         }
+        // Offline second opinion on one short command. Never arm lamp
+        // keywords on the standby stream or reset the live VAD.
+        if (mode == 'L') {
+            if (lamp) SherpaOnnxDestroyOnlineStream(lamp);
+            lamp = SherpaOnnxCreateKeywordStreamWithKeywords(
+                kws, "k āi d ēng @开灯/g uān d ēng @关灯");
+            if (!lamp) return 8;
+            putchar('R');
+            continue;
+        }
         int16_t pcm[512];
         float x[512];
         if (!stream || fread(pcm, sizeof(int16_t), 512, stdin) != 512) return 5;
         for (int i = 0; i < 512; ++i) x[i] = pcm[i] / 32768.f;
         int result = '-';
-        if (mode == 'K') {
-            SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, x, 512);
-            while (SherpaOnnxIsKeywordStreamReady(kws, stream)) {
-                SherpaOnnxDecodeKeywordStream(kws, stream);
-                const SherpaOnnxKeywordResult *r = SherpaOnnxGetKeywordResult(kws, stream);
+        if (mode == 'K' || mode == 'B') {
+            const SherpaOnnxOnlineStream *active = mode == 'K' ? stream : lamp;
+            if (!active) return 9;
+            SherpaOnnxOnlineStreamAcceptWaveform(active, 16000, x, 512);
+            while (SherpaOnnxIsKeywordStreamReady(kws, active)) {
+                SherpaOnnxDecodeKeywordStream(kws, active);
+                const SherpaOnnxKeywordResult *r = SherpaOnnxGetKeywordResult(kws, active);
                 if (!r) return 6;
-                if (r->keyword && !strcmp(r->keyword, "你好小皮")) result = 'K';
+                if (r->keyword) {
+                    if (mode == 'K' && !strcmp(r->keyword, "你好小皮")) result = 'K';
+                    if (mode == 'B' && !strcmp(r->keyword, "开灯")) result = 'O';
+                    if (mode == 'B' && !strcmp(r->keyword, "关灯")) result = 'F';
+                }
                 SherpaOnnxDestroyKeywordResult(r);
             }
         } else if (mode == 'V') {
@@ -72,6 +89,7 @@ int main(int argc, char **argv) {
         putchar(result);
     }
     if (stream) SherpaOnnxDestroyOnlineStream(stream);
+    if (lamp) SherpaOnnxDestroyOnlineStream(lamp);
     SherpaOnnxDestroyVoiceActivityDetector(vad);
     SherpaOnnxDestroyKeywordSpotter(kws);
     return 0;
