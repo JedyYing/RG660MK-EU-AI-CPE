@@ -1,0 +1,11 @@
+--- aiws_v5.py.before_genie	2026-12-07 16:32:56.000000000 +0000
++++ aiws_v5.py	2026-12-14 04:26:29.633599936 +0000
+@@ -214,5 +214,7 @@
+     R2.load_vectors()
+     print(f"ready: {R.N} chunks on :{PORT} default={DEFAULT} vectors={R2._ok}", flush=True)
+     import threading
+-    threading.Thread(target=preload, args=(DEFAULT,), daemon=True).start()
++    # Leave RAM for Genie. Load Ollama on first use.
++    if os.environ.get("AIWS_PRELOAD", "0") == "1":
++        threading.Thread(target=preload, args=(DEFAULT,), daemon=True).start()
+     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

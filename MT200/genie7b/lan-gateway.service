@@ -1,0 +1,18 @@
+[Unit]
+Description=MT200 LLM LAN gateway (18091)
+After=network.target
+
+[Service]
+Type=simple
+User=jedyying
+Group=jedyying
+WorkingDirectory=/home/jedyying/Agent工作区/MT200_AICPE离线集成
+Environment=HOME=/home/jedyying
+ExecStart=/usr/bin/python3 /home/jedyying/Agent工作区/MT200_AICPE离线集成/lan_gateway.py
+Restart=always
+RestartSec=3
+StandardOutput=append:/home/jedyying/lan_gateway.log
+StandardError=append:/home/jedyying/lan_gateway.log
+
+[Install]
+WantedBy=multi-user.target

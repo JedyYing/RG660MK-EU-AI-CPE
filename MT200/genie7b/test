@@ -1,0 +1,2 @@
+{"messages":[{"role":"user","content":"中国首都是哪里？"}],"max_tokens":16}
+{"messages":[{"role":"system","content":"你是部署在 MT200 端侧设备上的本地模型，只答一句简体中文。"},{"role":"user","content":"用一句话说明你在哪里运行"}],"max_tokens":48}
