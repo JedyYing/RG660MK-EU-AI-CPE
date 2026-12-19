@@ -1528,7 +1528,7 @@ def check_video_ai(it):
     ms.append(("查看截图", "http://192.168.1.1:8099/video_frame.jpg"))
     set_item(it, "pass", "自然语言视频找帧通过：命中第 %s 秒" % b.get("t"), ms)
 
-def local_timing(short, emit):
+def local_timing(short, emit, question=None):
     start = time.monotonic()
     first = None
     def receive(text):
@@ -1538,10 +1538,12 @@ def local_timing(short, emit):
         emit(text)
     instruction = ("你在MT200本地运行。中文简答，不超过12字。" if short else
                    "你是部署在 MT200 端侧设备上的本地模型，只答一句简体中文。")
+    if question:
+        instruction = "你是运行在MT200上的中文助手。请直接简洁回答问题。"
     text, response = llm_gateway.chat_meta([
         {"role":"system","content":instruction},
-        {"role":"user","content":"用一句话说明你在哪里运行"},
-    ], 48, 145, progress=receive)
+        {"role":"user","content":question or "用一句话说明你在哪里运行"},
+    ], 120 if question else 48, 145, progress=receive)
     total = time.monotonic()-start
     return text, response, total, first or total
 
@@ -1629,6 +1631,8 @@ def check_local_compute(it):
         backend = meta["backend"]
         ms.append(("实际后端", backend))
         ms.append(("实际模型", meta["model"]))
+        if meta.get("cdsp") in (0,1):
+            ms.append(("计算单元", "CDSP%d" % meta["cdsp"]))
         ms.append(("调用路径", meta["transport"]))
         if meta.get("npu"):
             ms.append(("模型规格", "W4A16 · 上下文 1024 tokens"))
@@ -2759,6 +2763,11 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
   <b style="color:#8ecbff">端侧实测</b>　用一句话说明你在哪里运行　
   <button style="border:1px solid #488abb;border-radius:7px;padding:5px 12px;background:#183a57;color:#e8f4ff;cursor:pointer" type="button" onclick="timeLocal('short')">测短答</button>
   <button style="border:1px solid #488abb;border-radius:7px;padding:5px 12px;background:#183a57;color:#e8f4ff;cursor:pointer" type="button" onclick="timeLocal('full')">测原始回答</button>
+  <form style="display:flex;gap:8px;margin-top:10px" onsubmit="timeLocal('ask');return false">
+    <input id="localquestion" aria-label="端侧提问" placeholder="输入问题，实时查看端侧回答" required maxlength="180" autocomplete="off"
+      style="flex:1;min-width:0;color:#e8f4ff;background:#0b1727;border:1px solid #355875;border-radius:7px;padding:8px">
+    <button type="submit" style="padding:6px 15px;color:#06231a;background:#56dfb6;border:none;border-radius:7px;cursor:pointer">发送</button>
+  </form>
   <div id="speedanswer" aria-live="polite" style="margin-top:6px"></div>
   <div class="small" id="speedmetrics"></div>
 </section>
@@ -2985,6 +2994,7 @@ async function tick(){
       if(_local && _lm.query_time_share_60s!=null){
         var _last=_lm.last_inference||{};
         var _status=_lm.loading?"加载中":(_lm.resident?"模型常驻":"未常驻");
+        if(_lm.active_cdsp!=null) _status+=" · CDSP"+_lm.active_cdsp;
         chips+="<span class='chip'><b>MT200</b> "+_status+
           " · NPU 推理时间占比 "+Number(_lm.query_time_share_60s).toFixed(1)+"%（近 60 秒 · "+
           Number(_lm.query_count_60s)+" 次） · 硬件利用率暂无读数</span>";
@@ -3043,7 +3053,12 @@ async function tick(){
     else { sm.style.display="none"; sm.innerHTML=""; }
   }catch(e){ /* 渲染错误不影响画面刷新 */ }
 }
+let localStreaming=false;
 async function timeLocal(kind){
+  if(localStreaming)return;
+  const q=document.getElementById("localquestion").value.trim();
+  if(kind==="ask" && !q)return;
+  localStreaming=true;
   const box=document.getElementById("speedtest"), buttons=box.querySelectorAll("button");
   const answer=document.getElementById("speedanswer"), info=document.getElementById("speedmetrics");
   buttons.forEach(b=>b.disabled=true);
@@ -3051,7 +3066,12 @@ async function timeLocal(kind){
   const start=performance.now(), elapsed=()=>((performance.now()-start)/1000).toFixed(2);
   let first="", done=false;
   try {
-    const r=await fetch("/local-timing/"+kind,{method:"POST",cache:"no-store"});
+    const opt={method:"POST",cache:"no-store",priority:"high"};
+    if(kind==="ask"){
+      opt.headers={"Content-Type":"application/json"};
+      opt.body=JSON.stringify({question:q});
+    }
+    const r=await fetch("/local-timing/"+kind,opt);
     if(!r.ok) throw Error("请确认端侧模式已开启且没有正在运行的检查");
     const reader=r.body.getReader(), decoder=new TextDecoder();
     let buf="";
@@ -3070,14 +3090,14 @@ async function timeLocal(kind){
         }
         if(e.done){
           info.textContent+=" · 收全 "+elapsed()+" s · RG660MK 往返 "+e.total.toFixed(2)+" s · "+e.backend+
-            (e.tokens?" · "+e.tokens+" tokens":"");
+            (e.cdsp!=null?" · CDSP"+e.cdsp:"")+(e.tokens?" · "+e.tokens+" tokens":"");
           done=true;
         }
       }
     }
     if(!done)throw Error("输出中断");
   }catch(e){answer.textContent=e.message;}
-  finally{buttons.forEach(b=>b.disabled=false);}
+  finally{localStreaming=false;buttons.forEach(b=>b.disabled=false);}
 }
 async function startRun(full){
   var b=document.getElementById("runbtn");
@@ -3282,7 +3302,7 @@ async function loadSignalTrend(){
 function boot(){
   if(!jsMode){ fallbackMode("no-fetch"); return; }
   async function refresh(){
-    try { await tick(); }
+    try { if(!localStreaming) await tick(); }
     finally { if(jsMode) setTimeout(refresh,document.hidden?2000:refreshDelay); }
   }
   refresh();
@@ -3438,13 +3458,33 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
             log("=== 401 POST %s 无有效 token（ops_only=%s）===" % (_p0, _p0 == "/face/enroll"))
             self._send(401, "application/json", '{"error":"unauthorized"}')
             return
-        if self.path in ("/local-timing/short","/local-timing/full"):
+        if self.path in ("/local-timing/short","/local-timing/full","/local-timing/ask"):
+            question=None
+            if self.path.endswith("/ask"):
+                try:
+                    self.connection.settimeout(10)
+                    size=int(self.headers.get("Content-Length",0))
+                    if not 0<size<=2048 or self.headers.get_content_type()!="application/json":
+                        raise ValueError
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict) or set(body)!={"question"} or not isinstance(body["question"],str):
+                        raise ValueError
+                    question=body["question"].strip()
+                    if not 1<=len(question)<=180 or chr(0) in question:
+                        raise ValueError
+                    question.encode()
+                except (OSError,ValueError):
+                    self._send(400,"application/json",'{"error":"invalid question"}')
+                    return
             if llm_gateway.get_mode()!="mt200-local" or not RUN_LOCK.acquire(False):
                 self._send(409, "application/json", '{"error":"busy or not local"}')
                 return
             try:
                 self.send_response(200)
+                import socket
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.send_header("Content-Type","application/x-ndjson")
+                self.send_header("X-Content-Type-Options","nosniff")
                 self.send_header("Cache-Control","no-store")
                 self.send_header("Connection","close")
                 self.end_headers()
@@ -3452,10 +3492,10 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
                 def emit(**data):
                     self.wfile.write(json.dumps(data,ensure_ascii=False).encode()+b"\n")
                     self.wfile.flush()
-                text,response,total,first=local_timing(self.path.endswith("/short"),lambda t:emit(text=t))
+                text,response,total,first=local_timing(self.path.endswith("/short"),lambda t:emit(text=t),question)
                 meta=response["inference"]
                 emit(text=text,done=True,backend=meta["backend"],total=total,first=first,
-                     tokens=meta.get("completion_tokens"),engine_ms=meta.get("elapsed_ms"))
+                     cdsp=meta.get("cdsp"),tokens=meta.get("completion_tokens"),engine_ms=meta.get("elapsed_ms"))
             except OSError:
                 pass
             except Exception:

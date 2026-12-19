@@ -38,10 +38,23 @@ dialog = None
 loading = False
 retry_at = 0
 last_init = None
+PREFERENCE = Path(__file__).with_name("mt200-device")
+preferred = None
+failed_device = None
+
+def preference():
+    try:
+        return 1 if PREFERENCE.read_text().strip()=="1" else 0
+    except OSError:
+        return 0
+
+def active_device():
+    current = dialog
+    return current.device if current is not None and current.p.poll() is None else None
 queries = deque(maxlen=500)
 
 def resident():
-    return dialog is not None and dialog.p.poll() is None
+    return active_device() is not None
 
 def release():
     global dialog
@@ -50,20 +63,36 @@ def release():
         dialog = None
 
 def warm():
-    global dialog, loading, retry_at, last_init
-    if resident() or time.monotonic()<retry_at:
+    """Hold one set of weights. Switch only while idle, never once per token."""
+    global dialog, loading, retry_at, last_init, preferred, failed_device
+    target = preference()
+    changed = preferred != target
+    if not changed and (resident() or time.monotonic() < retry_at):
         return
-    loading=True
+    loading = True
     try:
+        if changed:
+            preferred, failed_device = target, None
+        elif dialog is not None:
+            failed_device = dialog.device
         release()
-        started=time.monotonic()
-        dialog=Dialog()
-        last_init=round(time.monotonic()-started,3)
-    except Exception as exc:
-        print("Genie preload:",type(exc).__name__,file=sys.stderr)
-        retry_at=time.monotonic()+90
+        LAST_OK.update(t=0,upstream='',metrics=None)
+        first = 1-target if target == failed_device else target
+        for device in (first, 1-first):
+            started = time.monotonic()
+            try:
+                candidate = Dialog(device)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                print("CDSP%d preload failed:" % device,type(exc).__name__,file=sys.stderr)
+                continue
+            dialog = candidate
+            last_init = round(time.monotonic()-started,3)
+            failed_device = None
+            retry_at = 0
+            return
+        retry_at = time.monotonic()+90
     finally:
-        loading=False
+        loading = False
 
 def query_stats():
     now=time.monotonic()
@@ -125,14 +154,15 @@ def _pick(force=False):
     return pick, rows
 
 def infer(pick, data, progress=None):
-    global cooldown, retry_at
+    global cooldown, retry_at, failed_device
     if pick is NPU and resident():
         try:
             return NPU,dialog.completion(data,progress)
         except Exception as exc:
             print("Genie query:",type(exc).__name__,file=sys.stderr)
+            failed_device = dialog.device
             release()
-            retry_at=time.monotonic()+90
+            retry_at = 0
     if pick is NPU:
         try:
             raw = subprocess.check_output(SSH, input=json.dumps(data).encode(), timeout=90)
@@ -154,6 +184,7 @@ def _meta_for(up, result):
     t = result.get('timings') or {}
     meta = {
         'backend': up['label'],
+        'cdsp': result.get('cdsp',0) if up is NPU else None,
         'model': result.get('model', ''),
         'transport': up['transport'],
         'npu': not up['ollama'],
@@ -176,6 +207,8 @@ def _meta_for(up, result):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    disable_nagle_algorithm = True
 
     def frame(self, data):
         try:
@@ -207,6 +240,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {
             'mode': 'local-model-gateway',
             'busy': LOCK.locked(),
+            'preferred_cdsp': preferred, 'active_cdsp': active_device(),
             'resident': resident(), 'loading': loading, 'init_seconds': last_init,
             'last_inference': LAST_OK.get('metrics'), **query_stats(),
             'upstream': (pick or {}).get('label', 'NONE'),
@@ -253,6 +287,10 @@ class Handler(BaseHTTPRequestHandler):
             data.setdefault('max_tokens',128)
             if type(data['max_tokens']) is not int or not 1 <= data['max_tokens'] <= 256:
                 raise ValueError('token limit')
+            pick,_ = _pick()
+            if pick is None:
+                self.send_json(503,{'error':'offline'})
+                return
             was_hot = resident()
             progress=None
             if self.headers.get('Accept')=='application/x-ndjson':

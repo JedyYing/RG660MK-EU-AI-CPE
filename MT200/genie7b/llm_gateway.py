@@ -493,7 +493,7 @@ def describe():
     }
     if mode == 'mt200-local':
         h = gateway_status()
-        info.update(resident=h.get('resident',False), loading=h.get('loading',False),
+        info.update(active_cdsp=h.get("active_cdsp"), resident=h.get('resident',False), loading=h.get('loading',False),
                     query_time_share_60s=h.get('query_time_share_60s'),
                     query_count_60s=h.get('query_count_60s'),
                     last_inference=h.get('last_inference'),

@@ -2,8 +2,14 @@ import json, subprocess,time,threading
 COMMAND=['ssh','-T','-oBatchMode=yes','-oConnectTimeout=4','-oServerAliveInterval=5','-oServerAliveCountMax=3','mt200',
     """cd /data/local/tmp/qnn && ulimit -c 0 && test "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -gt 7000000 && LD_LIBRARY_PATH=$PWD/lib ADSP_LIBRARY_PATH=$PWD/dsp/lib exec ~/aicpe/dialog-stream"""]
 class Dialog:
-    def __init__(self):
-        self.p=subprocess.Popen(COMMAND,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    def __init__(self, device=0):
+        if type(device) is not int or device not in (0,1):
+            raise ValueError("invalid CDSP index")
+        self.device=device
+        command=COMMAND.copy()
+        if device:
+            command[-1]=command[-1].replace('/data/local/tmp/qnn','~/aicpe/dsp1')
+        self.p=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
         if self.read(lambda: self.p.stdout.readline(64))!=b'READY\n':
             self.close()
             raise RuntimeError('Genie startup failed')
@@ -51,7 +57,7 @@ class Dialog:
         def value(key):
             return ev[key]['value']
         n = value('num-generated-tokens')
-        return dict(model='deepseek-7b-npu', choices=[dict(index=0,
+        return dict(model='deepseek-7b-npu',cdsp=self.device, choices=[dict(index=0,
             message=dict(role='assistant',content=answer), finish_reason='length' if n>=data['max_tokens'] else 'stop')],
             usage=dict(prompt_tokens=value('num-prompt-tokens'),completion_tokens=n),
             timings=dict(prompt_n=value('num-prompt-tokens'), predicted_n=n,
