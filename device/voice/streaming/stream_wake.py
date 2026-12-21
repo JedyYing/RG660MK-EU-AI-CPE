@@ -731,19 +731,26 @@ def time_audio(va, answer, target):
     return True
 
 
-def play_local(va, answer):
+def play_local(va, answer, frame_fn=None, infer=None, on_wake=None):
+    """frame_fn/infer/on_wake 给出时，播放期间检测唤醒词并支持打断。"""
     prompt = {'已发送开灯指令。': 'on', '已发送关灯指令。': 'off',
               '请说打开灯或关灯。': 'confirm', '暂时查不到天气。': 'err',
               '请再说一遍。': 'repeat'}.get(answer)
+    def _play(path, tmo):
+        """统一播放入口：带帧源时走可中断播放。"""
+        if _play_int and frame_fn is not None and infer is not None:
+            return _play_int(va.PLAY_DEV, path, infer, frame_fn, on_wake, timeout=tmo)
+        subprocess.run(['aplay', '-q', '-D', va.PLAY_DEV, str(path)],
+                       check=True, timeout=tmo)
+        return 'played'
+
     if prompt and (ROOT / 'prompts' / (prompt + '.wav')).is_file():
-        subprocess.run(['aplay', '-q', '-D', va.PLAY_DEV,
-                        str(ROOT / 'prompts' / (prompt + '.wav'))], check=True, timeout=8)
+        _play(ROOT / 'prompts' / (prompt + '.wav'), 8)
         return 'prompt_' + prompt
     if re.fullmatch(r'[零一二三四五六七八九]加[零一二三四五六七八九]等于[零一二三四五六七八九十]{1,2}。', answer):
         clip = ROOT / 'sums' / (answer + '.wav')
         if clip.is_file():
-            subprocess.run(['aplay', '-q', '-D', va.PLAY_DEV, str(clip)],
-                           check=True, timeout=8)
+            _play(clip, 8)
             return 'sum_clip'
     with tempfile.TemporaryDirectory(dir='/tmp') as directory:
         target = str(Path(directory) / 'answer.wav')
@@ -761,8 +768,7 @@ def play_local(va, answer):
                     data = src.readframes(src.getnframes())
                     target = str(Path(directory) / 'balanced.wav')
                     write_voice(target, level_speech(data, rate), rate)
-        subprocess.run(['aplay', '-q', '-D', va.PLAY_DEV, target],
-                       check=True, timeout=25)
+        _play(target, 25)
         return source
 
 
@@ -771,6 +777,11 @@ try:
     import voice_state as _vs
 except Exception:
     _vs = None
+
+try:
+    from barge_in import play_interruptible as _play_int
+except Exception:
+    _play_int = None
 
 
 def _set_state(st, detail=""):
@@ -845,17 +856,81 @@ def run(va):
                                 log('unrecognized')
                                 text = ''
                     if text:
-                        muted.set()
+                        # 不静音：播放期间继续采集，才能被「你好小皮」打断
                         try:
                             discard()
                             log('executing')
                             _set_state("thinking", "思考/查询中")
-                            answer = reply(va, text, log, followup=hit is None)
+
+                            # 思考/合成期间也持续读帧检测唤醒词
+                            _think_barge = {"v": False}
+                            _res = {"answer": None, "err": None}
+
+                            def _do_reply():
+                                try:
+                                    _res["answer"] = reply(va, text, log,
+                                                           followup=hit is None)
+                                except Exception as e:
+                                    _res["err"] = e
+
+                            _th = threading.Thread(target=_do_reply, daemon=True)
+                            _th.start()
+                            _t0 = time.monotonic()
+                            while _th.is_alive():
+                                if time.monotonic() - _t0 > 60:
+                                    break
+                                try:
+                                    _e, _pcm = get()
+                                except Exception:
+                                    break
+                                if _pcm and infer(b'K' + _pcm) == b'K':
+                                    log('barge_in_thinking')
+                                    _think_barge["v"] = True
+                                    infer(b'R')
+                                    try:
+                                        play_ack(va.PLAY_DEV, muted, caught_up,
+                                                 log, None, force=True)
+                                    except Exception:
+                                        pass
+                                    break
+                            _th.join(timeout=2)
+                            if _think_barge["v"]:
+                                text = ''
+                                hit = None
+                                answer = None
+                            elif _res["err"]:
+                                raise _res["err"]
+                            else:
+                                answer = _res["answer"]
                             if answer:
                                 _set_state("speaking", "播报中")
-                                source = play_local(va, answer)
-                                log('played', source=source)
-                                if text is REPEAT or not any(w in text for w in va.EXIT_WORDS):
+
+                                _barged = {"v": False}
+
+                                def _on_wake():
+                                    """播放中被唤醒：停播 + 立刻应答「在」+ 回到待唤醒。"""
+                                    _barged["v"] = True
+                                    log('barge_in')
+                                    _set_state("awake", "播放中被唤醒")
+                                    infer(b'R')
+                                    # 立刻播「在」，让用户知道打断了
+                                    try:
+                                        play_ack(va.PLAY_DEV, muted, caught_up,
+                                                 log, None, force=True)
+                                    except Exception:
+                                        pass
+
+                                source = play_local(va, answer,
+                                                    frame_fn=get,
+                                                    infer=infer,
+                                                    on_wake=_on_wake)
+                                log('played', source=source,
+                                    barged=_barged["v"])
+                                if _barged["v"]:
+                                    # 被打断：不追问，回到待唤醒
+                                    text = ''
+                                    hit = None
+                                elif text is REPEAT or not any(w in text for w in va.EXIT_WORDS):
                                     follow = lambda pcm: followup_text(va, pcm, log, infer)
                         except Exception as exc:
                             log('reply_failed', error=type(exc).__name__)
@@ -865,7 +940,6 @@ def run(va):
                             except (OSError, subprocess.SubprocessError):
                                 log('prompt_failed')
                         finally:
-                            time.sleep(.2)
                             muted.clear()
                     discard()
         except (OSError, EOFError, subprocess.SubprocessError) as exc:
