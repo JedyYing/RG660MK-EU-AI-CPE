@@ -50,7 +50,7 @@ class VirtualDriver:
     def _apply_hook(self):
         pass
 
-    def get_state(self):
+    def get_state(self, force=False):
         return dict(self.state)
 
 

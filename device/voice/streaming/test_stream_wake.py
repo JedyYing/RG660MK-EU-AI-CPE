@@ -410,3 +410,39 @@ class BoundaryTests(unittest.TestCase):
         ack = Mock(return_value=True)
         self.assertEqual(len(list(commands(0,[],source.__next__,vad,Mock(),ack))),1)
         ack.assert_called_once()
+
+class VoiceTests(unittest.TestCase):
+    def test_voice_bank(self):
+        import stream_wake as sw
+        import wave
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sw,'ROOT',Path(tmp)):
+            bank=Path(tmp)/'phrases'
+            bank.mkdir()
+            for i,name in enumerate(['h00','h12','h13','m05','上海晴','t-2']):
+                sw.write_voice(bank/(name+'.wav'),bytes([0,i+2])*1600)
+            target=Path(tmp)/'reply.wav'
+            for text,head,tail in [('现在是早上12点0分',2,None),('现在是下午12点0分',3,None),('现在是下午1点5分',4,5)]:
+                self.assertEqual(sw.phrase_audio(text,target),'clock_voice')
+                with wave.open(str(target)) as f:
+                    raw=f.readframes(f.getnframes())
+                    self.assertEqual(raw[1],head)
+                    self.assertEqual(raw[3201],tail or 0)
+            self.assertEqual(sw.phrase_audio('上海现在晴，-2度',target),'weather_voice')
+            with wave.open(str(target)) as f:
+                raw=f.readframes(f.getnframes())
+                self.assertEqual(raw[1],6)
+                self.assertEqual(raw[7041],7)
+            for text in ['上海现在晴，2度','上海现在阴，-2度','现在是下午1点60分','现在是下午1点6分','今天是周一']:
+                self.assertIsNone(sw.phrase_audio(text,target))
+            (bank/'m05.wav').write_bytes(b'bad')
+            self.assertIsNone(sw.phrase_audio('现在是下午1点5分',target))
+
+    def test_normalization(self):
+        import stream_wake as sw
+        quiet=bytes(16000)
+        self.assertEqual(sw.level_speech(quiet,16000),quiet)
+        raw=bytes([0,4])*16000
+        result=sw.level_speech(raw,16000)
+        self.assertEqual(len(result),len(raw))
+        self.assertGreater(sw.audioop.rms(result,2),2000)
+        self.assertLessEqual(sw.audioop.max(sw.level_speech(raw+bytes([255,127]),16000),2),24501)
