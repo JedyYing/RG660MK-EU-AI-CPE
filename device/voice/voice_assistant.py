@@ -51,6 +51,15 @@ except ImportError:
 
 sys.path.insert(0, "/data/ai_cpe")
 from local_tts import synthesize as local_synthesize  # noqa: E402
+try:
+    import fast_tts  # noqa: E402  播报优化：内存缓存 + 分句流水线
+except Exception as _e:
+    fast_tts = None
+    print("[FAST-TTS] 未启用: %s" % _e, flush=True)
+try:
+    import voice_state as _vs  # noqa: E402  智能音箱状态（供看板读取）
+except Exception:
+    _vs = None
 
 # ---- 路径与设备 ----
 WHISPER = "/data/ai_cpe/whisper/whisper-cli"
@@ -64,7 +73,7 @@ PIPELINE = "/data/ai_cpe/hermes/home/photo_pipeline.py"
 BT_PLAY_URL = os.environ.get("BT_PLAY_URL", "http://172.25.25.240:7020/play")
 FACE_RECOG = "/data/ai_cpe/face_recognize.py"
 REC_DEV = os.environ.get("REC_DEV", "plughw:CARD=WEBCAM,DEV=0")
-PLAY_DEV = os.environ.get("PLAY_DEV", "plughw:2,0")
+PLAY_DEV = os.environ.get("PLAY_DEV", "plughw:CARD=J710,DEV=0")
 
 # ---- LLM ----
 # 2026-10-24：qlitellm.phicotek.com 持续 502（实测），改用可用网关 ai.phicotek.com
@@ -1277,6 +1286,8 @@ def _split_speech(text, max_parts=3):
 def speak(text):
     if not text:
         return
+    if _vs:
+        _vs.set_state("speaking", text[:20])
     text = text.strip()
     # 跳过开头非中文（模型偶发英文思考残留），避免整条被误判"无法播报"（2026-09-21 实测）。
     _cn = re.search(r'[\u4e00-\u9fff]', text)
@@ -1294,12 +1305,39 @@ def speak(text):
     if _d and play_date_fast(int(_d.group(1)), int(_d.group(2)), _d.group(3)):
         print("[LATENCY] date_fast_ok text=%r" % text, flush=True)
         return
+    # === 播报优化②：分句流水线（首句合成完立即播，后续边播边合成）===
+    if (fast_tts is not None and fast_tts.CFG["enabled"]
+            and fast_tts.CFG["chunk_by_punct"]
+            and len(text) > fast_tts.CFG["max_chunk"]):
+        _chunks = fast_tts.split_sentences(text, fast_tts.CFG["max_chunk"])
+        if len(_chunks) > 1:
+            mute_for(30.0)
+            try:
+                if fast_tts.speak_chunks(_chunks):
+                    return
+            except Exception as _e:
+                print("[FAST-TTS] 流水线失败，回退: %s" % _e, flush=True)
+
+    # 旧逻辑保留作回退（VOICE_FAST_CHUNK=0 时生效）
     if len(text) > 24 and os.environ.get("VOICE_TTS_CHUNK", "1") == "1":
         _parts = _split_speech(text)
         if len(_parts) > 1:
             for _p in _parts:
                 speak(_p)
             return
+    # === 播报优化：内存缓存直放（任务①：固定语句 <50ms 出声）===
+    if fast_tts is not None and fast_tts.CFG["enabled"]:
+        _hit = fast_tts.load_to_mem(text)
+        if _hit is not None:
+            _data, _dur = _hit
+            mute_for(_dur + 0.8)
+            _t0 = time.monotonic()
+            _ok, _play_s = fast_tts.play_wav_bytes(_data)
+            if _ok:
+                print("[LATENCY] fast_mem_hit_s=%.4f text=%r"
+                      % (time.monotonic() - _t0, text), flush=True)
+                return
+
     started = time.monotonic()
     disposable = False
     mp3 = None
@@ -1350,6 +1388,8 @@ def speak(text):
 
 
 def respond(clean):
+    if _vs:
+        _vs.set_state("thinking", clean[:20])
     """一轮回答：本地意图(时间/计算/天气/灯控)优先本地直答，其余按模式走模型通道。
 
     2026-11-02 根因修复：旧版在 mode=='mt200-local' 时无条件 return，导致
@@ -1465,6 +1505,8 @@ def _is_sleep_cmd(raw_text, clean):
         return True
     return len(k) <= 8 and is_wake(raw_text)
 
+# 默认城市：用户只说「今天天气怎么样」而没报城市名时使用（可用 VOICE_DEFAULT_CITY 覆盖）
+DEFAULT_CITY = os.environ.get("VOICE_DEFAULT_CITY", "上海")
 
 CITIES = ["上海", "北京", "广州", "深圳", "杭州", "南京", "成都", "重庆", "武汉",
           "西安", "天津", "苏州", "长沙", "郑州", "青岛", "沈阳", "大连", "厦门",
@@ -1930,6 +1972,8 @@ def main():
     except Exception:
         pass
     asleep = False  # 休眠态：只认完整"你好小皮"才启动（用户 2026-09-21 流程要求）
+    if _vs:
+        _vs.set_state("sleep", "服务已启动，等待唤醒")
 
     # ---- 连续 KWS 监听（文档 V1.1 · P1）----
     # 旧逻辑：VAD 切句 → 存 WAV → 送 KWS，切早了会吃掉"皮"、切晚了混入杂音。
@@ -1979,6 +2023,8 @@ def main():
                 pass
             # KWS 已命中唤醒词，直接进入命令录音（不再走 ASR 兜底）
             _ckws.pause()
+            if _vs:
+                _vs.set_state("asr", "采集语音")
             if not vad_record("/tmp/voice_rec.wav", max_s=5,
                               start_wait_s=3.0, end_sil_ms=700):
                 # 只有唤醒词、没有后续命令 → 应答"在呢"
@@ -2059,11 +2105,15 @@ def main():
         # 2026-11-05：唤醒后必须退出休眠态。此前 asleep 只置 True 从未置 False，
         # 一旦说过“小皮休息”，之后每句话都被当休眠态静默，表现为“喊一次不响应/要喊两次”。
         asleep = False
+        if _vs:
+            _vs.set_state("awake", clean[:20])
         vlog("wake", asr=text, clean=clean)
         # "小皮，休息" -> 休眠（"不要轻易启动"，直到再次听到"你好小皮"）
         if clean and any(w in clean for w in SLEEP_WORDS):
             speak("好的")
             asleep = True
+            if _vs:
+                _vs.set_state("sleep", "用户要求休眠")
             continue
         # 只喊唤醒词（含 '小皮你好小皮小' 剥离后的残渣）⇒ 应答“在呢，请说”，不要送去问答
         if len(clean) <= 2:
@@ -2080,9 +2130,13 @@ def main():
             if wait_muted():
                 continue
             vlog("listen_start")
+            if _vs:
+                _vs.set_state("listening", "等待用户讲话")
             if not vad_record("/tmp/voice_rec.wav", start_wait_s=ACTIVE_TIMEOUT):
                 # 静默退场（不播报）
                 vlog("listen_timeout")
+                if _vs:
+                    _vs.set_state("sleep", "对话超时回休眠")
                 break
             t = transcribe("/tmp/voice_rec.wav")
             print("[TURN? ] ASR_TEXT=%r" % t, flush=True)

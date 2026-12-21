@@ -17,11 +17,11 @@ v1.2: 新增第 6 项「AI 智能选网」—— ai-net Shadow 观察只读巡�
 v1.1 修复（依据首次试跑实测）: 进程检测改 /proc/*/cmdline；抓帧写自有临时路径；
 ASR 按端口 6006 判定并自愈拉起；视频链路改主动拉流测帧率；检索加关键词映射与兜底；家居改状态差分。
 """
-import argparse, json, os, re, signal, subprocess, sys, threading, time, datetime, urllib.request, urllib.error
+import argparse, glob, json, os, re, signal, subprocess, sys, threading, time, datetime, urllib.request, urllib.error
 from urllib.parse import urlsplit
 sys.path.insert(0, "/data/ai_cpe")
 import llm_gateway
-# 双模式：所有模型调用统一走 llm_gateway（端侧 SG885G NPU / 在线 Hermes DeepSeek）。
+# 双模式：所有模型调用统一走 llm_gateway（端侧 MT200 / 在线 Hermes DeepSeek）。
 # HTTP 出口仍按模式做主机白名单：内网固定主机常开；在线模式额外放行 ai.phicotek.com。
 # 保留禁代理 + 禁重定向（2026-11-02：原全局 LAN_OPENER 会把在线 https 一并挡死，改为白名单）。
 _ORIG_URLOPEN = urllib.request.urlopen
@@ -1528,6 +1528,26 @@ def check_video_ai(it):
     ms.append(("查看截图", "http://192.168.1.1:8099/video_frame.jpg"))
     set_item(it, "pass", "自然语言视频找帧通过：命中第 %s 秒" % b.get("t"), ms)
 
+def local_timing(short, emit, question=None):
+    start = time.monotonic()
+    first = None
+    def receive(text):
+        nonlocal first
+        if first is None:
+            first = time.monotonic()-start
+        emit(text)
+    instruction = ("你在MT200本地运行。中文简答，不超过12字。" if short else
+                   "你是部署在 MT200 端侧设备上的本地模型，只答一句简体中文。")
+    if question:
+        instruction = "你是运行在MT200上的中文助手。请直接简洁回答问题。"
+    text, response = llm_gateway.chat_meta([
+        {"role":"system","content":instruction},
+        {"role":"user","content":question or "用一句话说明你在哪里运行"},
+    ], 120 if question else 48, 145, progress=receive)
+    total = time.monotonic()-start
+    return text, response, total, first or total
+
+
 def check_local_compute(it):
     """第 10 项：三档模型展示（无大模型 / 云端大模型 / 端侧大模型）。
     按当前模式给出对应实测；不切换全局模式，验证完即返回。"""
@@ -1536,7 +1556,7 @@ def check_local_compute(it):
     _mode = llm_gateway.get_mode()
     _mode_label = {"cpu-local": "无大模型模式", "hermes": "云端大模型", "mt200-local": "端侧大模型"}.get(_mode, _mode)
     ms.append(("当前模式", _mode_label))
-    ms.append(("三档对比", "无大模型=规则+CPU视觉·零 token ｜ 云端=公网 API ｜ 端侧=SG885G Qwen2-3B · HTP0 NPU·数据不出内网"))
+    ms.append(("三档对比", "无大模型=规则+CPU视觉·零 token ｜ 云端=公网 API ｜ 端侧=MT200 本地推理·数据不出内网"))
     ms.append(("切换方式", "页头三个按钮 · 实时生效 · 无需重启"))
     if _mode == 'cpu-local':
         # 纯本地 CPU 版本：不调用任何大模型/NPU，改测本机 CPU 推理
@@ -1601,57 +1621,32 @@ def check_local_compute(it):
             set_item(it, "fail", "云端大模型调用失败", ms)
         return
 
-    ms.append(("端侧算力单元", "SG885G-WF（QCS8550）· 8×Cortex-A710 3.19GHz · Hexagon HTP0 48 TOPS"))
-    ms.append(("本地模型", "Qwen2-3B（Q4_K_M，1.9GB）· llama.cpp b12600 · -dev HTP0 -ngl 99"))
-    ms.append(("NPU 后端", "HTP0 · 启动日志已确认 layer 0 分配给 HTP0"))
-    ms.append(("调用路径", "CPE → 笔记本 :18091 → adb forward 28080 → SG885G llama-server"))
     try:
-        import socket as _sock
-        import llm_gateway as _llm
-        _reachable = False
-        for _h in getattr(_llm, "LOCAL_HOSTS", []):
-            try:
-                with _sock.create_connection((_h, 18091), timeout=1.0):
-                    _reachable = True
-                    break
-            except OSError:
-                continue
-        if not _reachable:
-            ms.append(("本地链路", "笔记本 18091 不可达（环境问题）"))
-            set_item(it, "skip", "端侧大模型链路不可达（笔记本离线），不计功能失败", ms)
-            return
-        ep = _llm.local_endpoint()
-        ms.append(("本地端点", ep.replace("http://", "").split("/")[0]))
-        t1 = time.time()
-        text = None
-        last_exc = None
-        for _try in range(2):
-            try:
-                text, _m10 = _llm.chat_meta([
-                    {"role": "system", "content": "你是部署在 SG885G 端侧设备（Hexagon NPU）上的 Qwen2-3B 本地模型，只答一句简体中文。"},
-                    {"role": "user", "content": "用一句话说明你在哪里运行"},
-                ], 48, 25)
-                break
-            except Exception as _exc:
-                last_exc = _exc
-                if _try == 0:
-                    ms.append(("冷启动重试", "首次调用超时，4 秒后重试一次"))
-                    time.sleep(4)
-        if text is None:
-            raise last_exc or RuntimeError("本地模型无输出")
-        dt = time.time() - t1
-        chars = len(text or "")
-        ms.append(("实测输出", (text or "").strip()[:44]))
-        ms.append(("端到端耗时", "%.1f s" % dt))
-        ms.append(("输出长度", "%d 字符" % chars))
-        if dt > 0 and chars:
-            ms.append(("生成速度", "≈ %.1f 字符/s（端到端，含排队）" % (chars / dt)))
-        st = _llm.stats()
-        ms.append(("本地推理占空比", "%.1f%%（近60s·%d次，估算口径）" % (st.get("util_60s", 0), st.get("calls_60s", 0))))
-        if _mode == 'online':
-            set_item(it, "pass", "当前为云端大模型；端侧通道对照实测通过：%.1fs / %d 字符" % (dt, chars), ms)
-        else:
-            set_item(it, "pass", "端侧大模型真实推理通过（NPU/HTP0）：%.1fs / %d 字符（数据不出内网）" % (dt, chars), ms)
+        def show_progress(text):
+            it["detail"] = text
+        text, response, dt, first = local_timing(False, show_progress)
+        ms.append(("RG660MK 收到首字", "%.2f s" % first))
+        ms.append(("回答方式", "原始指令 · 独立生成"))
+        meta = response["inference"]
+        backend = meta["backend"]
+        ms.append(("实际后端", backend))
+        ms.append(("实际模型", meta["model"]))
+        if meta.get("cdsp") in (0,1):
+            ms.append(("计算单元", "CDSP%d" % meta["cdsp"]))
+        ms.append(("调用路径", meta["transport"]))
+        if meta.get("npu"):
+            ms.append(("模型规格", "W4A16 · 上下文 1024 tokens"))
+        for key, title in [("prefill_tps","Prefill"), ("decode_tps","Decode")]:
+            if meta.get(key):
+                ms.append((title, "%.1f tok/s（本次 Genie 实测）" % meta[key]))
+        ms.append(("实测输出", text[:80]))
+        if meta.get("ttft_ms"):
+            ms.append(("模型首字耗时", "%.2f s（引擎内部）" % (meta["ttft_ms"]/1000)))
+        ms.append(("端到端耗时", "%.2f s%s" % (dt, "（模型常驻）" if meta.get("resident") else "")))
+        detail = "端侧大模型真实推理通过：%s · %.2f s" % (backend,dt)
+        if meta.get("decode_tps"):
+            detail += " · Decode %.1f tok/s" % meta["decode_tps"]
+        set_item(it, "pass", detail, ms)
     except Exception as e:
         msg = str(e)[:110]
         ms.append(("本地链路", msg))
@@ -1790,8 +1785,8 @@ def check_smart_home(it, no_audio=False):
     if not (rc == 0 and bool(st0.get("success")) and st0.get("agent_status")):
         time.sleep(2)
         rc, st0 = _smarthome("status", t=50)
-    ok0 = rc == 0 and bool(st0.get("success")) and _field(st0, "switch_led") in (True, False) and isinstance(_field(st0, "switch_led"), bool)
-    sw0 = bool(_field(st0, "switch_led"))
+    ok0 = rc == 0 and st0.get("success") is True and isinstance(_field(st0, "switch_led"), bool)
+    sw0 = _field(st0, "switch_led") if ok0 else None
     ms.append(("控制面（Matter/MQTT · Matter 优先）", ("正常 · transport=%s · broker=%s" % (st0.get("transport"), st0.get("broker"))) if ok0 else "异常: %s" % str(st0)[:60]))
     ms.append(("分层诊断", "agent=%s · mqtt=%s · wifi=%s · ip=%s · mdns=%s · case=%s · matter=%s" % (
         st0.get("agent_status", "unknown"), st0.get("mqtt_status", "unknown"),
@@ -1803,70 +1798,21 @@ def check_smart_home(it, no_audio=False):
     ms.append(("mDNS 状态", st0.get("mdns_status", "unknown")))
     ms.append(("CASE 状态", st0.get("case_status", "unknown")))
     ms.append(("Matter 状态", st0.get("matter_status", "unknown")))
-    ms.append(("真实回读", "开" if _field(st0, "switch_led") is True else ("关" if _field(st0, "switch_led") is False else "unknown")))
+    ms.append(("真实回读", "未知" if sw0 is None else ("开" if sw0 else "关")))
     _drv = str(_field(st0, "driver") or "?")
     _proxy = bool(_field(st0, "proxy")) or _drv.startswith("board-led")
     if _drv and "matter" not in _drv.lower():
         _drv += "（Matter 灯未配网 → 自动兜底；配网后填 node_id 即切 Matter）"
     ms.append(("执行器驱动", _drv))
-    ms.append(("指令前状态", "开" if sw0 else "关"))
-    # 2026-12-13 根因（假 pass 来源已定位）：只读轮走 `if not _real_toggle` 直接 pass，
-    #   而「凭据丢失」判定原先写在真开关分支里，永远轮不到。本项在凭据缺失时
-    #   status.success=false 且 switch_led=None，任何轮都不构成有效回读 → 必须在此先判。
-    _diag0 = st0.get("diag") or ((st0.get("last_known") or {}).get("diag")
-                                 if isinstance(st0.get("last_known"), dict) else None) or {}
-    if (_diag0 or {}).get("verdict") == "need_commission":
-        _ev = "fabric=%s · k_nodes=%s · 目标node=%s" % (
-            _diag0.get("fabrics", "?"), _diag0.get("k_nodes", "?"),
-            _diag0.get("target_node", "?"))
-        ms.append(("根因诊断", "KVS 确无 node operational 条目 → 需重新配网（断电灯泡无效）"))
-        ms.append(("KVS 证据", _ev))
-        ms.append(("判读", "灯 Wi-Fi/IP 均在线；本项全部轮次均无法真实读取，非灯端 Matter 协议栈故障"))
-        set_item(it, "skip",
-                 "Matter 控制器凭据丢失（KVS 无 node operational 条目）→ 需重配网，非灯端故障", ms)
-        return
-    # 2026-11-25：灯固件在约 120+ 次快速 Matter 操作后会卡死（Wi-Fi 关联但 IP/CASE 超时）。
-    # 策略：每 3 轮真操作 1 次，其余轮只读回读（仍验证控制面与实时状态）。
-    _cnt_file = "/data/ai_cpe/demo/data/demo_round_counter"
-    try:
-        _rn = int(open(_cnt_file, encoding="utf-8").read().strip()) + 1
-    except Exception:
-        _rn = 1
-    try:
-        with open(_cnt_file, "w", encoding="utf-8") as _f:
-            _f.write(str(_rn))
-    except Exception:
-        pass
-    _real_toggle = (_rn % 3 == 1)   # 第 1、4、7… 轮真操作
-    if not _real_toggle:
-        ms.append(("执行策略", "只读回读（每 3 轮真操作 1 次 · 本轮第 %d 轮）" % _rn))
-        set_item(it, "pass",
-                 "只读回读通过：灯状态「%s」（本轮不真操作，降低固件操作次数）" % ("开" if sw0 else "关"), ms)
-        return
-    ms.append(("执行策略", "真实开关（每 3 轮 1 次 · 本轮第 %d 轮）" % _rn))
-    if no_audio and _proxy:
-        # 只有代理执行器才跳过真实动作；Matter 真灯在静音模式下也做三轮真实开关（无声音）
-        ms.append(("动作", "静音质检模式：仅读取状态（代理执行器，不实际开关）"))
-        set_item(it, "skip" if ok0 else "fail",
-                 ("控制面只读通过；执行器=%s（板载LED演示代理，真实灯具未受控）" % _drv) if ok0
-                 else "灯控状态读取失败", ms)
-        return
-    # 执行器分两条验收路径（2026-11-02）：
-    #   · 板载LED = 演示代理，只证明控制面通，不控制真实灯具 → fail
-    #   · matter/tuya = 真实执行器，用控制面开关回读做三轮循环 → pass
-    # 2026-12-12 修正：`ok0` 只反映 power 是否拿到了值。控制器凭据丢失（KVS 无 node
-    #   operational 条目）时 status 返回 success=false 但 power 仍是上次读到的「关」，
-    #   旧逻辑会误判 pass。这里先把「凭据丢失」这条硬结论提到最前，避免假通过。
-    _diag0 = st0.get("diag") or ((st0.get("last_known") or {}).get("diag") if isinstance(st0.get("last_known"), dict) else None) or {}
-    if (_diag0 or {}).get("verdict") == "need_commission":
-        ms.append(("根因诊断", "控制器 KVS 缺 node %s 的 operational 条目（fabric %s 只剩 group 键）→ 需重新配网；断电/重启灯泡无效"
-                   % (st0.get("node_id"), (_diag0.get("kvs_nodes") or "?"))))
-        ms.append(("判读", "灯 Wi-Fi/IP 均在线，故障在控制器侧凭据，不是灯端 Matter 协议栈"))
-        set_item(it, "skip",
-                 "Matter 控制器凭据丢失（KVS 无 node operational 条目）→ 需重配网，非灯端故障", ms)
-        return
+    ms.append(("指令前状态", "未知" if sw0 is None else ("开" if sw0 else "关")))
     if not ok0:
-        _err = str(st0)
+        _err = str(st0.get("error_detail") or st0.get("_raw") or "")
+        if "PersistentStorageOpCertStore" in _err or "KVS" in _err or "No space left" in _err:
+            set_item(it, "fail", "Matter 控制器存储异常，请检查 /data 空间及 KVS 备份", ms)
+            return
+        if (st0.get("diag") or {}).get("verdict") == "need_commission":
+            set_item(it, "fail", "Matter 控制器缺少配网凭据，请核对 KVS 备份及配网状态", ms)
+            return
         _agent = str(st0.get("agent_status") or "unknown")
         _mqtt = str(st0.get("mqtt_status") or "unknown")
         _wifi = str(st0.get("wifi_status") or "unknown")
@@ -1887,26 +1833,45 @@ def check_smart_home(it, no_audio=False):
         elif _case == "failed":
             set_item(it, "skip", "Matter CASE 建连失败（发现已通过）", ms)
         elif _matter in ("timeout", "not_reached"):
-            # 2026-12-12：区分根因——控制器 KVS 丢了该 node 的 operational 凭据时，
-            # chip-tool 永远卡在 node lookup，断电灯泡也没用，必须重新配网（PASE）。
-            # 2026-12-13：agent 现在总会在失败时回带 diag，优先用 st0["diag"]，
-            # last_known 里那份可能来自更早的轮次（可能是成功轮，不带 diag）。
-            _diag = st0.get("diag") or ((st0.get("last_known") or {}).get("diag")
-                                        if isinstance(st0.get("last_known"), dict) else None) or {}
-            _verdict = (_diag or {}).get("verdict")
-            if _verdict == "need_commission":
-                # 2026-12-13：根因有确凿证据（KVS 无 node operational 条目），
-                # 且 reset 后 3 轮实测每轮都真实超时——不能因为「只读轮」就报 pass。
-                set_item(it, "skip",
-                         "Matter 控制器凭据丢失（KVS 无 node operational 条目）→ 需重配网，非灯端故障", ms)
-                return
             set_item(it, "skip", "Matter 命令超时（执行状态未确认）", ms)
             return
-        elif (rc != 0) or ("超时" in _err) or ("Timeout" in _err) or ("读取失败" in _err):
-            set_item(it, "skip", "控制面超时，未确认灯状态", ms)
+        elif rc == 124 or "超时" in _err or "timeout" in _err.lower():
+            set_item(it, "fail", "控制面超时，未确认灯状态", ms)
         else:
             set_item(it, "fail", "控制面初态无效，未执行动作", ms)
         return
+    # 2026-11-25：灯固件在约 120+ 次快速 Matter 操作后会卡死（Wi-Fi 关联但 IP/CASE 超时）。
+    # 策略：每 3 轮真操作 1 次，其余轮只读回读（仍验证控制面与实时状态）。
+    _cnt_file = "/data/ai_cpe/demo/data/demo_round_counter"
+    try:
+        _rn = int(open(_cnt_file, encoding="utf-8").read().strip()) + 1
+    except Exception:
+        _rn = 1
+    try:
+        with open(_cnt_file, "w", encoding="utf-8") as _f:
+            _f.write(str(_rn))
+    except Exception:
+        pass
+    _real_toggle = (_rn % 3 == 1)   # 第 1、4、7… 轮真操作
+    if not _real_toggle:
+        if _proxy:
+            set_item(it, "fail", "仅板载 LED 代理，未验证真实灯具", ms)
+            return
+        ms.append(("执行策略", "只读回读（每 3 轮真操作 1 次 · 本轮第 %d 轮）" % _rn))
+        set_item(it, "pass",
+                 "只读回读通过：灯状态「%s」（本轮不真操作，降低固件操作次数）" % ("开" if sw0 else "关"), ms)
+        return
+    ms.append(("执行策略", "真实开关（每 3 轮 1 次 · 本轮第 %d 轮）" % _rn))
+    if no_audio and _proxy:
+        # 只有代理执行器才跳过真实动作；Matter 真灯在静音模式下也做三轮真实开关（无声音）
+        ms.append(("动作", "静音质检模式：仅读取状态（代理执行器，不实际开关）"))
+        set_item(it, "skip" if ok0 else "fail",
+                 ("控制面只读通过；执行器=%s（板载LED演示代理，真实灯具未受控）" % _drv) if ok0
+                 else "灯控状态读取失败", ms)
+        return
+    # 执行器分两条验收路径（2026-11-02）：
+    #   · 板载LED = 演示代理，只证明控制面通，不控制真实灯具 → fail
+    #   · matter/tuya = 真实执行器，用控制面开关回读做三轮循环 → pass
     seq_ok = True
     rc_f, st_f = 1, {}
     physical0 = physical_final = None
@@ -2362,7 +2327,7 @@ def _run_all_locked(args):
              item(2, "AI 视觉检测", "人脸/目标/姿态检测；身份识别单独验收"),
              item(3, "本地自然语言图片检索", "文件名关键词检索；零命中尝试CLIP，相关性另验"),
              item(4, "终端播放视频卡顿诊断", "DPI 解析 RTSP/RTP 流，结合帧率/时延/丢包定位卡顿"),
-             item(5, "智能家居控制", "控制真实灯具（Matter/Tuya）；当前只有板载LED演示代理"),
+             item(5, "智能家居控制", "通过 Matter 或 Tuya 控制真实灯具并回读状态"),
              item(6, "AI 智能选网", "QoE 驱动的蜂窝选网决策 · Shadow 观察（零写操作）"),
              item(7, "MiniNAS 存储", "x86 存储底座（机身盘 + SMB/NFS + 相册 + CasaOS）只读巡检"),
              item(8, "CasaOS统一管理界面", "App Store / Files / Home Assistant / Immich / 每日巡检 五个入口"),
@@ -2576,6 +2541,101 @@ def _bulb_state(now, begin):
             "tail_offline": tail_offline}
 
 
+MT200_THERMAL = {"t": 0.0, "d": None}
+# 笔记本上跑 mt200_thermal_svc.py（读 ADB），板子通过这个地址拉取
+MT200_THERMAL_URL = "http://192.168.1.212:18093/mt200"
+
+
+def mt200_thermal():
+    """从笔记本的 HTTP 服务拿 MT200 温度（缓存 8 秒）。
+
+    板子自身没有 adb，MT200 是通过 USB 挂在笔记本上的，
+    所以只能由笔记本读、板子拉。
+    """
+    now = time.time()
+    if MT200_THERMAL["d"] is not None and (now - MT200_THERMAL["t"]) < 8:
+        return MT200_THERMAL["d"]
+    out = {"online": False, "error": "unreachable"}
+    try:
+        with urllib.request.urlopen(MT200_THERMAL_URL, timeout=6) as r:
+            data = json.loads(r.read().decode())
+        if isinstance(data, dict):
+            out = data
+    except (urllib.error.URLError, ValueError, OSError) as exc:
+        out = {"online": False, "error": str(exc)[:60]}
+    MT200_THERMAL["t"], MT200_THERMAL["d"] = now, out
+    return out
+
+
+THERMAL_CACHE = {"t": 0.0, "d": None}
+
+
+VOICE_STATE_FILE = "/data/ai_cpe/voice_state.json"
+_VS_LABELS = {"sleep": "待唤醒", "awake": "已唤醒", "listening": "待讲话",
+              "asr": "识别中", "thinking": "思考中", "speaking": "播报中"}
+
+
+def voice_state_now():
+    """读智能音箱当前状态；文件不存在/过期按休眠。"""
+    import time as _t
+    try:
+        with open(VOICE_STATE_FILE, "r", encoding="utf-8") as f:
+            rec = json.load(f)
+        if _t.time() - rec.get("ts", 0) > 120:
+            return {"state": "sleep", "label": "待唤醒",
+                    "detail": "语音服务未运行或已超时", "ts_text": "--:--:--"}
+        rec["label"] = _VS_LABELS.get(rec.get("state"), rec.get("state", "?"))
+        return rec
+    except Exception:
+        return {"state": "sleep", "label": "待唤醒",
+                "detail": "语音服务未运行", "ts_text": "--:--:--"}
+
+
+def thermal_now():
+    """读 /sys/class/thermal，返回关键温度（缓存 5 秒）。
+
+    只挑演示关心的几路，17 路全给会挤满界面：
+      soc_max  主控最高温（最热的那颗，用于判断整机热状态）
+      cpu0..3  四个 A55 核心
+      nrpa_ntc 5G 功放
+      ltepa_ntc 4G 功放
+      pmic_temp PMIC
+    """
+    now = time.time()
+    if THERMAL_CACHE["d"] is not None and (now - THERMAL_CACHE["t"]) < 5:
+        return THERMAL_CACHE["d"]
+    want = ("soc_max", "cpu0", "cpu1", "cpu2", "cpu3",
+            "nrpa_ntc", "ltepa_ntc", "pmic_temp")
+    got = {}
+    try:
+        for z in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
+            try:
+                name = open(os.path.join(z, "type")).read().strip()
+                raw = int(open(os.path.join(z, "temp")).read().strip())
+            except (OSError, ValueError):
+                continue
+            if name in want and name not in got:
+                got[name] = round(raw / 1000.0, 1)
+    except Exception:  # noqa: BLE001
+        pass
+    soc = got.get("soc_max")
+    cpu_vals = [got.get(k) for k in ("cpu0", "cpu1", "cpu2", "cpu3") if k in got]
+    out = {
+        "zones": got,
+        "soc_max": soc,
+        "cpu_max": max(cpu_vals) if cpu_vals else None,
+        "cpu_avg": round(sum(cpu_vals) / len(cpu_vals), 1) if cpu_vals else None,
+        "nr_pa": got.get("nrpa_ntc"),
+        "lte_pa": got.get("ltepa_ntc"),
+        "pmic": got.get("pmic_temp"),
+        # 判读档位：A55 结温 85C 以下是安全区，95C 起降频
+        "level": ("hot" if soc and soc >= 80 else ("warm" if soc and soc >= 70 else "ok")),
+        "read_at": round(now, 1),
+    }
+    THERMAL_CACHE["t"], THERMAL_CACHE["d"] = now, out
+    return out
+
+
 def signal_history(hours=24):
     now = time.time()
     if _SIG_HIST_CACHE["d"] is not None and now - _SIG_HIST_CACHE["t"] < 60:
@@ -2735,6 +2795,17 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
 #camstage{position:relative;line-height:0;border-radius:10px;overflow:hidden;background:#000}
 #cam{width:100%;display:block;background:#000;min-height:200px;border-radius:10px}
 #fov{position:absolute;inset:0;pointer-events:none}
+#fuseOverlay{position:absolute;left:0;right:0;bottom:0;padding:8px 10px;background:linear-gradient(transparent,rgba(6,12,24,.94));display:flex;align-items:center;gap:8px;flex-wrap:wrap;line-height:1.35;pointer-events:none}
+#fuseVerdict{font-size:15px;font-weight:800;letter-spacing:.3px}
+#fuseDetail{font-size:11.5px;color:#a8cdf0}
+#fuseRows{display:flex;flex-direction:column;gap:1px;font-size:11.5px;color:#cfe4fa;line-height:1.3}
+#fuseRows .fr{white-space:nowrap}
+#fuseRows .fr .fw{color:#8fd98f;margin-left:4px}
+#fuseRows .fr .fu{color:#e8a020;margin-left:4px}
+#fuseMeta{font-size:10.5px;color:#7c93b0;margin-left:auto;text-align:right}
+.fv-person{color:#34d399}.fv-csi{color:#fbbf24}.fv-none{color:#94a3b8}.fv-unknown{color:#f87171}
+.fvdot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:0 0 auto}
+.fvdot-on{background:#34d399;box-shadow:0 0 7px #34d399}.fvdot-off{background:#475569}
 .fbx{position:absolute;border:2px solid #31d17a;border-radius:8px;box-sizing:border-box;box-shadow:0 0 12px rgba(49,209,122,.6),inset 0 0 12px rgba(49,209,122,.22)}
 .fbx .flb{position:absolute;left:-2px;top:-2px;transform:translateY(-100%);background:#31d17a;color:#04231a;font:700 12px/1.5 ui-monospace,Consolas,monospace;padding:1px 8px;border-radius:6px;white-space:nowrap}
 .fbx.unk{border-color:#ffd479;box-shadow:0 0 12px rgba(255,212,121,.55),inset 0 0 12px rgba(255,212,121,.2)}
@@ -2777,12 +2848,15 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
     <span class="tag" id="opStatus" style="background:transparent"></span>
     <div id="bar"><div id="barIn"></div></div>
     <span class="tag" id="stat">加载中…</span>
+    <span class="tag" id="thermTag" style="background:rgba(127,183,255,.10);border:1px solid rgba(127,183,255,.35);font-size:11.5px">温度读取中…</span>
   </div>
 </header>
 <div id="usagewrap" style="display:none;margin:0 16px 8px;padding:9px 12px;background:#0f1a2c;border:1px solid #1f3350;border-radius:12px;font-size:12.5px;color:#cfe0f5">
   <b style="color:#7fb7ff">Token 用量与费用</b> <span id="usageText">读取中…</span>
 </div>
 <div id="cpewrap"></div>
+
+
 <div id="sigtrend">
   <div class="trhead"><span><b>信号趋势</b> · 24h 窗口</span><span id="trmeta">读取中…</span></div>
   <div class="trhead" style="margin:0 0 4px"><span id="trbulb" style="font-size:10px"></span></div>
@@ -2801,6 +2875,13 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
       <div id="camstage">
         <img id="cam" src="/cam/stream" alt="画面加载中（会自动重试）" onerror="cameraFail()" onload="cameraOk()">
         <div id="fov"></div>
+        <div id="fuseOverlay">
+          <span class="fvdot fvdot-off" id="fuseDot"></span>
+          <span id="fuseVerdict" class="fv-unknown">CSI 融合 · 连接中</span>
+          <span id="fuseDetail"></span>
+          <div id="fuseRows"></div>
+          <span id="fuseMeta"></span>
+        </div>
       </div>
     </div>
     <div id="log">日志加载中…</div>
@@ -2809,6 +2890,62 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
 <div id="sum"></div>
 <script>
 var jsMode = (typeof fetch !== "undefined");
+
+// === CSI + 摄像头融合轮询（2026-12-16）===
+function fuseCls(v){
+  if(!v) return 'fv-unknown';
+  if(v.indexOf('有人')===0) return 'fv-person';
+  if(v.indexOf('检测到活动')===0) return 'fv-csi';
+  if(v==='无人') return 'fv-none';
+  return 'fv-unknown';
+}
+function fuseTick(){
+  fetch('/fuse', {cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+    var v = document.getElementById('fuseVerdict');
+    if(!v) return;
+    v.textContent = d.verdict || '未知';
+    v.className = fuseCls(d.verdict);
+    var det = document.getElementById('fuseDetail');
+    var rows = d.face_rows || [];
+    if(det){
+      var parts = [];
+      if(rows.length === 0){
+        if(d.detail) parts.push(d.detail);
+        if(d.faces) parts.push('人脸 '+d.faces);
+      }
+      det.textContent = parts.join(' · ');
+    }
+    var box = document.getElementById('fuseRows');
+    if(box){
+      if(rows.length === 0){
+        box.innerHTML = '';
+      } else {
+        var html = '';
+        for(var i=0;i<rows.length && i<5;i++){
+          var r = rows[i] || {};
+          var who = r.who || '未录入';
+          if(who==='self'){ who='本人'; }
+          var cls = r.matched ? 'fw' : 'fu';
+          html += '<div class="fr">' + esc(r.label || '人脸'+(i+1))
+               + '<span class="'+cls+'">· ' + esc(who) + '</span></div>';
+        }
+        box.innerHTML = html;
+      }
+    }
+    var meta = document.getElementById('fuseMeta');
+    if(meta){
+      var m = ['CSI '+(d.csi_score===null||d.csi_score===undefined?'-':d.csi_score)];
+      if(d.csi_error) m.push('CSI 离线');
+      meta.textContent = m.join(' | ');
+    }
+    var dot = document.getElementById('fuseDot');
+    if(dot) dot.className = 'fvdot ' + ((d.person||d.activity)?'fvdot-on':'fvdot-off');
+  }).catch(function(){});
+}
+setTimeout(fuseTick, 1200);
+setInterval(fuseTick, 2000);
+// === 融合轮询结束 ===
+
 var _reloadTimer = null;
 // 局域网（同网段/本机）用 MJPEG 流；公网经 cloudflared(LAX) 单程 ~1.2s，流会越看越延迟，
 // 改用「上一帧到了就请求下一帧」的快照拉取，延迟有界（实测 1.2-1.5s），不做无界缓冲。
@@ -2865,6 +3002,7 @@ function fallbackMode(reason){
 var ICON={pending:"○",running:"◌",pass:"✅",fail:"❌",skip:"⏭"};
 var CN={pending:"待运行",running:"运行中",pass:"本轮检查通过",fail:"失败",skip:"环境未参与",partial:"需关注／部分完成"};
 function esc(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':'&quot;',"'":"&#39;"}[c];});}
+let refreshDelay=2000;
 async function tick(){
   if(!jsMode) return;
   var s=null;
@@ -2873,6 +3011,7 @@ async function tick(){
     s=await r.json();
   }catch(e){ fallbackMode(String(e)); return; }
   try{
+    var _st=document.getElementById("speedtest"); if(_st) _st.hidden=!(s.llm && s.llm.mode==="mt200-local");
     var box=document.getElementById("cards"); box.innerHTML="";
     var done=0;
     (s.items||[]).forEach(function(it){
@@ -2904,6 +3043,8 @@ async function tick(){
     if(s.architecture){ var at=document.getElementById("archTag"); if(at) at.textContent="链路："+(s.architecture.transport||"-"); }
     var rb=document.getElementById("runbtn");
     var running=(s.phase==="running");
+    refreshDelay=running && llm.mode==="mt200-local" &&
+      (s.items||[]).some(it=>it.idx>=9 && it.status==="running") ? 180 : 2000;
     if(rb){ rb.textContent=running?"演示进行中…":"开始演示"; rb.disabled=running; }
     (function(){
       var u=s.usage||null, el=document.getElementById("usagewrap"), tx=document.getElementById("usageText");
@@ -2927,8 +3068,8 @@ async function tick(){
         chips+="<span class='chip'><b>纯 CPU</b> 规则引擎 · 零 token · 不调用大模型</span>";
       }
       if(_local){
-        var _hw=_lm.hardware||"SG885G-WF（QCS8550 · HTP0 NPU）";
-        var _spec2=_lm.spec||"llama.cpp · HTP0 NPU · Q4_K_M · ctx 2048 · 约 14 tok/s";
+        var _hw=_lm.hardware||"MT200 · 高通 IQ-9075";
+        var _spec2=_lm.spec||"等待网关";
         chips+="<span class='chip mtspec'><b>本地推理</b> "+esc(_hw)+" · "+esc(_spec2)+"</span>";
       }
       var _mL=document.getElementById("mLocal"), _mO=document.getElementById("mOnline");
@@ -2936,20 +3077,17 @@ async function tick(){
         _mL.style.outline=_local?"2px solid #8ff0b5":"none"; _mO.style.outline=_local?"none":"2px solid #9ccbff"; }
       chips+="<span class='chip'><b>模组</b> "+c.model+"</span>";
       if(c.platform) chips+="<span class='chip'><b>平台</b> "+c.platform+"</span>";
-      var npu=s.npu||null;
-      var _npuModel=(npu&&npu.model)?npu.model:((s.llm&&s.llm.mode==="mt200-local")?s.llm.model:"");
-      if(_npuModel){
-        var _u=(npu&&typeof npu.util_60s==="number")?npu.util_60s:0;
-        var _calls=(npu&&npu.calls_60s)||0;
-        var _ago="";
-        if(npu&&npu.last_ts){ var _m=Math.floor((Date.now()/1000-npu.last_ts)/60); _ago=(_m<=0?"刚刚":(_m+" 分钟前")); }
-        var _stateTxt=(_u>0)
-          ? ("占空比 <b style='color:#31d17a'>"+_u.toFixed(1)+"%</b>（近60s · "+_calls+" 次）")
-          : ("<b style='color:#8ea6c8'>空闲</b>（近60s无推理"+( _ago?(" · 最近 "+_ago):"")+"）");
-        var _npuTxt="<span class='chip' style='border-color:#3aa0f0'><b>本地推理</b> "+esc(_npuModel)+
-          " · 算力 <b style='color:#7fb7ff'>"+esc(_lm.tops||"Hexagon HTP0 NPU")+"</b> · "+_stateTxt;
-        if(npu&&npu.ok&&npu.elapsed_ms){ _npuTxt+=" · 最近一次 <b style='color:#31d17a'>"+(npu.elapsed_ms/1000).toFixed(1)+" s</b>"; }
-        chips+=_npuTxt+"</span>";
+      if(_local && _lm.query_time_share_60s!=null){
+        var _last=_lm.last_inference||{};
+        var _status=_lm.loading?"加载中":(_lm.resident?"模型常驻":"未常驻");
+        if(_lm.active_cdsp!=null) _status+=" · CDSP"+_lm.active_cdsp;
+        chips+="<span class='chip'><b>MT200</b> "+_status+
+          " · NPU 推理时间占比 "+Number(_lm.query_time_share_60s).toFixed(1)+"%（近 60 秒 · "+
+          Number(_lm.query_count_60s)+" 次） · 硬件利用率暂无读数</span>";
+        if(_last.npu && _last.ttft_ms){
+          chips+="<span class='chip'><b>上次 NPU 推理</b> 模型首字 "+(_last.ttft_ms/1000).toFixed(2)+
+            " s · 解码 "+Number(_last.decode_tps).toFixed(1)+" tok/s</span>";
+        }
       }
       // ── 信号：强度 + 质量（三段配色 绿#31d17a / 黄#ffd479 / 红#ff7f7f）──
       var _G="#31d17a", _Y="#ffd479", _R="#ff7f7f";
@@ -3001,6 +3139,7 @@ async function tick(){
     else { sm.style.display="none"; sm.innerHTML=""; }
   }catch(e){ /* 渲染错误不影响画面刷新 */ }
 }
+let localStreaming=false;
 async function startRun(full){
   var b=document.getElementById("runbtn");
   b.disabled=true; b.textContent="启动中…";
@@ -3203,12 +3342,147 @@ async function loadSignalTrend(){
 }
 function boot(){
   if(!jsMode){ fallbackMode("no-fetch"); return; }
-  setInterval(tick,2000); tick();
+  async function refresh(){
+    try { if(!localStreaming) await tick(); }
+    finally { if(jsMode) setTimeout(refresh,document.hidden?2000:refreshDelay); }
+  }
+  refresh();
   loadSignalTrend(); setInterval(loadSignalTrend,60000);
   // 局域网：MJPEG 流（12fps，实测延迟 0.37s）；公网：快照串行拉取（延迟有界，约 1.2-1.5s）
   var _c0=document.getElementById("cam");
   if(_c0 && !_lan) _c0.src="/snap?ts="+Date.now();
   setInterval(cameraTick, 2500);
+(function(){
+  function lvlColor(l){ return l==="hot"?"#ff6b6b":(l==="warm"?"#f0b429":"#31d17a"); }
+  function lvlText(l){ return l==="hot"?"过热":(l==="warm"?"偏高":"正常"); }
+  // ===== 智能音箱状态（6 态）=====
+var VS_COLOR = {
+  "sleep":     ["rgba(120,130,150,.18)", "rgba(120,130,150,.4)", "#9aa7b8"],
+  "awake":     ["rgba(64,160,255,.18)",  "rgba(64,160,255,.5)",  "#6fb8ff"],
+  "listening": ["rgba(64,200,140,.18)",  "rgba(64,200,140,.5)",  "#5fd8a0"],
+  "asr":       ["rgba(240,180,40,.18)",  "rgba(240,180,40,.5)",  "#f0b429"],
+  "thinking":  ["rgba(180,120,255,.18)", "rgba(180,120,255,.5)", "#b878ff"],
+  "speaking":  ["rgba(255,110,110,.18)", "rgba(255,110,110,.5)", "#ff6e6e"]
+};
+// 徽章挂在 body 上，绝对定位跟随第 1 张卡片标题，永不随卡片重建消失
+function vsEnsureBadge(){
+  var b = document.getElementById("vsBadge");
+  if(!b){
+    b = document.createElement("span");
+    b.className = "vs-badge";
+    b.id = "vsBadge";
+    b.style.cssText = "position:fixed;z-index:9999;font-size:12px;font-weight:600;"+
+      "padding:2px 9px;border-radius:9px;background:rgba(120,130,150,.18);"+
+      "border:1px solid rgba(120,130,150,.4);color:#9aa7b8;pointer-events:none;"+
+      "white-space:nowrap;transition:none";
+    b.textContent = "待唤醒";
+    document.body.appendChild(b);
+  }
+  // 位置：h3 文字右侧、「本轮检查通过」左侧
+  var h3s = document.querySelectorAll("#cards h3, .card h3");
+  for(var i=0;i<h3s.length;i++){
+    var h = h3s[i];
+    if(h.textContent.indexOf("智能语音对话")>=0){
+      var card = h.closest(".card") || h.parentElement;
+      var cr = card.getBoundingClientRect();
+      var h3r = h.getBoundingClientRect();
+      var pass = card.querySelector(".badge");   // 「本轮检查通过」
+      var pr = pass ? pass.getBoundingClientRect() : null;
+
+      var bw = b.offsetWidth || 56;
+      var BADGE_H = 20;
+
+      // 右侧边界：若有「本轮检查通过」，其左边缘减 8px；否则卡片右内边距
+      var limitRight;
+      if(pr && pr.width > 0){
+        limitRight = pr.left - 8;
+      }else{
+        limitRight = cr.right - 14;
+      }
+      // 左侧起点：h3 文字实际宽度之后
+      var textW = 0;
+      try{
+        var rng = document.createRange();
+        rng.selectNodeContents(h);
+        textW = rng.getBoundingClientRect().width;
+      }catch(e){ textW = h3r.width * 0.55; }
+      var startLeft = h3r.left + (textW || h3r.width * 0.55) + 10;
+
+      var left = startLeft;
+      // 撞到右侧限制就左移贴住
+      if(left + bw > limitRight){ left = Math.max(h3r.left, limitRight - bw); }
+
+      b.style.left = Math.round(left) + "px";
+      b.style.top  = Math.round(h3r.top + (h3r.height - BADGE_H)/2) + "px";
+      b.style.display = "block";
+      return b;
+    }
+  }
+  b.style.display = "none";
+  return b;
+}
+var _vsLast = {state:null, label:null};
+async function vsTick(){
+  try{
+    var r = await fetch("/api/voice_state",{cache:"no-store"});
+    var d = await r.json();
+    var el = vsEnsureBadge();
+    if(!el) return;
+    // 仅当状态真变化时才改 DOM，避免每轮重设样式造成闪烁
+    if(_vsLast.state === d.state && _vsLast.label === d.label){
+      // detail 变了只更新 tooltip，不动外观
+      var t = (d.detail||"") + (d.ts_text? "  · "+d.ts_text : "");
+      if(el.title !== t) el.title = t;
+      return;
+    }
+    _vsLast.state = d.state;
+    _vsLast.label = d.label;
+    var c = VS_COLOR[d.state] || VS_COLOR.sleep;
+    el.textContent = d.label || "待唤醒";
+    el.style.background = c[0];
+    el.style.borderColor = c[1];
+    el.style.color = c[2];
+    el.title = (d.detail||"") + (d.ts_text? "  · "+d.ts_text : "");
+  }catch(e){}
+}
+vsTick(); setInterval(vsTick, 400);
+window.addEventListener("scroll", function(){ vsEnsureBadge(); }, true);
+window.addEventListener("resize", function(){ vsEnsureBadge(); });
+
+
+async function thermTick(){
+    try{
+      var r = await fetch("/api/thermal",{cache:"no-store"});
+      var d = await r.json();
+      var el = document.getElementById("thermTag");
+      if(!el) return;
+      var parts = [];
+      // RG660MK（本机）
+      if(d && d.soc_max!=null){
+        var c1 = lvlColor(d.level);
+        parts.push('<span style="color:#8ecbff">RG660MK</span> SoC <b style="color:'+c1+'">'+
+                   d.soc_max.toFixed(0)+'°C</b>');
+      }
+      // MT200（经笔记本 ADB）
+      var m = d && d.mt200;
+      if(m && m.online){
+        var c2 = lvlColor(m.level);
+        parts.push('<span style="color:#f0b429">MT200</span> CPU <b style="color:'+c2+'">'+
+                   (m.cpu!=null?m.cpu.toFixed(0):"—")+'°C</b> NPU '+
+                   (m.npu!=null?m.npu.toFixed(0):"—")+'°C GPU '+
+                   (m.gpu!=null?m.gpu.toFixed(0):"—")+'°C');
+      }else{
+        parts.push('<span style="color:#f0b429">MT200</span> <span style="color:#8894a6">离线</span>');
+      }
+      el.innerHTML = parts.join(' <span style="color:#3a4a60">·</span> ');
+    }catch(e){
+      var el = document.getElementById("thermTag");
+      if(el) el.textContent = "";
+    }
+  }
+  thermTick();
+  setInterval(thermTick, 5000);
+})();
 }
 boot();
 </script></body></html>"""
@@ -3239,6 +3513,7 @@ h2{margin:6px 0 10px;font-size:20px} .b{padding:10px;margin:8px 0;border-radius:
     }
   };
   x.open("GET","/state",true); x.send();
+})();
 })();
 </script></body></html>"""
 
@@ -3355,6 +3630,51 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
         if not _token_ok(_tok, ops_only=(_p0 == "/face/enroll")):
             log("=== 401 POST %s 无有效 token（ops_only=%s）===" % (_p0, _p0 == "/face/enroll"))
             self._send(401, "application/json", '{"error":"unauthorized"}')
+            return
+        if self.path in ("/local-timing/short","/local-timing/full","/local-timing/ask"):
+            question=None
+            if self.path.endswith("/ask"):
+                try:
+                    self.connection.settimeout(10)
+                    size=int(self.headers.get("Content-Length",0))
+                    if not 0<size<=2048 or self.headers.get_content_type()!="application/json":
+                        raise ValueError
+                    body=json.loads(self.rfile.read(size))
+                    if not isinstance(body,dict) or set(body)!={"question"} or not isinstance(body["question"],str):
+                        raise ValueError
+                    question=body["question"].strip()
+                    if not 1<=len(question)<=180 or chr(0) in question:
+                        raise ValueError
+                    question.encode()
+                except (OSError,ValueError):
+                    self._send(400,"application/json",'{"error":"invalid question"}')
+                    return
+            if llm_gateway.get_mode()!="mt200-local" or not RUN_LOCK.acquire(False):
+                self._send(409, "application/json", '{"error":"busy or not local"}')
+                return
+            try:
+                self.send_response(200)
+                import socket
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.send_header("Content-Type","application/x-ndjson")
+                self.send_header("X-Content-Type-Options","nosniff")
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Connection","close")
+                self.end_headers()
+                self.close_connection=True
+                def emit(**data):
+                    self.wfile.write(json.dumps(data,ensure_ascii=False).encode()+b"\n")
+                    self.wfile.flush()
+                text,response,total,first=local_timing(self.path.endswith("/short"),lambda t:emit(text=t),question)
+                meta=response["inference"]
+                emit(text=text,done=True,backend=meta["backend"],total=total,first=first,
+                     cdsp=meta.get("cdsp"),tokens=meta.get("completion_tokens"),engine_ms=meta.get("elapsed_ms"))
+            except OSError:
+                pass
+            except Exception:
+                emit(error="端侧推理失败")
+            finally:
+                RUN_LOCK.release()
             return
         if self.path == "/mode":
             try:
@@ -3594,6 +3914,17 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
                 self._send(401, "application/json", '{"error":"unauthorized"}')
             return
         _tok = _demo_token_from(self.headers, self.path, self.headers.get("Cookie"))
+        # /api/voice_state 智能音箱 6 态（休眠/已唤醒/待讲话/识别中/思考中/播报中）
+        if p == "/api/voice_state":
+            self._send(200, "application/json",
+                       json.dumps(voice_state_now(), ensure_ascii=False))
+            return
+        # /api/thermal 只读设备温度，不含凭据/隐私，放行匿名访问（页面轮询用）
+        if p == "/api/thermal":
+            payload = thermal_now()
+            payload["mt200"] = mt200_thermal()
+            self._send(200, "application/json", json.dumps(payload, ensure_ascii=False))
+            return
         if not _token_ok(_tok, ops_only=(p == "/face/enroll")):
             # 页面类路径给令牌输入页（裸 JSON 401 会被误认为“看板坏了”）；接口类保持 fail-closed
             if p in ("/", "/simple", "/rtt"):
@@ -3652,7 +3983,7 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
                 "controller": "RG660MK",
                 "llm": "%s · %s" % (_llm["backend"], _llm["model"]),
                 "transport": (_llm.get("transport") or
-                              ("笔记本18091→adb 28080→SG885G llama-server（HTP0 NPU）" if _llm["mode"] == "mt200-local"
+                              ("CPE→笔记本18091→MT200" if _llm["mode"] == "mt200-local"
                                else "RG 出网→ai.phicotek.com（Hermes 在线通道）")),
                 "laptop_required": _llm["mode"] == "mt200-local",
                 "dsh_console": _llm["dsh_console"],
@@ -3665,6 +3996,19 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
         elif p == "/faces":
             self._send(200, "application/json; charset=utf-8",
                        json.dumps(face_boxes(), ensure_ascii=False))
+        elif p == "/fuse":
+            # CSI + 摄像头融合状态（反代本地 8097）
+            try:
+                with _urlopen("http://127.0.0.1:8097/fusion", 6) as r:
+                    _b = r.read()
+                self._send(200, "application/json; charset=utf-8", _b.decode("utf-8", "ignore"))
+            except Exception:
+                self._send(200, "application/json; charset=utf-8",
+                           json.dumps({"phase": "offline", "verdict": "融合服务离线",
+                                       "detail": "", "person": False, "faces": 0,
+                                       "activity": False, "csi_score": None,
+                                       "csi_error": "8097 unreachable"},
+                                      ensure_ascii=False))
         elif p == "/cam/stream":
             self._cam_stream()
         elif p == "/snap":
@@ -3811,7 +4155,16 @@ def main():
         t0 = time.time()
         while time.time() - t0 < a.keep_alive:
             time.sleep(1)
-    return 0 if passed == 8 else 1
+    # 退出码按本轮「失败项数」判定（2026-12-16 修复）：
+    # 原实现 `0 if passed == 8 else 1` 与审计口径冲突——10/10 全绿反而返回 1，
+    # 而「通过=8 失败=2」的轮次却返回 0。正确口径：0 = 无失败项，1 = 有失败项。
+    try:
+        with LOCK:
+            _items = list(STATE.get("items") or [])
+    except Exception:
+        _items = []
+    _nfail = sum(1 for i in _items if i.get("status") == "fail")
+    return 0 if _nfail == 0 else 1
 
 
 if __name__ == "__main__":

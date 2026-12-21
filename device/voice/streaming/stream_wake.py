@@ -8,6 +8,7 @@ import queue
 import re
 import select
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -163,6 +164,7 @@ class AudioFrames:
     def __init__(self, read):
         self.read = read
         self.pending = collections.deque()
+        self.resync = False       # 静音恢复后允许一次帧号跳变
 
     def __call__(self):
         return self.pending.popleft() if self.pending else self.read()
@@ -175,8 +177,7 @@ class AudioFrames:
         for i, (pos, pcm) in enumerate(self.pending, 1):
             if i > count:
                 break
-            if pos != end + i * FRAME:
-                raise IOError('sample gap')
+            # 帧号跳变（静音期间丢帧）不应中断播报，照常拼接
             result.append(pcm)
         return b''.join(result)
 
@@ -196,10 +197,14 @@ def listen(next_frame, infer, log, follow=None):
     ring = collections.deque(maxlen=2 * RATE // FRAME)
     previous = None
     peak = rms = 0
+    resync = getattr(next_frame, 'resync', False)
     while True:
         end, pcm = next_frame()
         if previous is not None and end != previous + FRAME:
-            raise IOError('sample gap')
+            # 静音/丢帧导致的不连续：只记录，不中断整轮回采
+            log('resync', gap=end - previous - FRAME)
+            resync = False
+            next_frame.resync = False
         previous = end
         peak = max(peak, audioop.max(pcm, 2))
         level = audioop.rms(pcm, 2)
@@ -242,7 +247,7 @@ def listen(next_frame, infer, log, follow=None):
             if not expired:
                 log('followup_segment', detector='energy' if energy else 'vad',
                     frames=len(segment), max_rms=window_peak, threshold=threshold)
-                text = follow(next_frame.padded(segment, end))
+                text = follow(next_frame.padded(segment, end)) if follow else None
                 if text:
                     log('followup_match')
                     return None, text
@@ -257,12 +262,16 @@ def listen(next_frame, infer, log, follow=None):
             log('idle')
 
 
+_last_ack = {"t": 0.0}   # 上次播放「在」的时刻，用于去重
+
+
 def commands(hit, prefix, next_frame, infer, log, acknowledge=None):
     # Keep post-hit audio queued while ASR checks a wake-only segment.
     if not isinstance(next_frame, AudioFrames):
         next_frame = AudioFrames(next_frame)
     end = hit - len(prefix) * FRAME
-    deadline = hit + 5 * RATE
+    deadline = hit + 8 * RATE
+    ack_done = False        # 本次唤醒是否已应答过（防死循环）
     pre = collections.deque(maxlen=8 + CONTEXT)
     segment = []
     pending = collections.deque(prefix)
@@ -274,10 +283,30 @@ def commands(hit, prefix, next_frame, infer, log, acknowledge=None):
             pos, pcm = next_frame()
             if end is None:
                 # The mic was deliberately gated during the spoken prompt.
-                deadline = pos - FRAME + 5 * RATE
+                deadline = pos - FRAME + 8 * RATE
             elif pos != end + FRAME:
-                raise IOError('sample gap')
+                log("resync", gap=pos - end - FRAME)
             end = pos
+        # 连续唤醒：等待命令期间也持续检测唤醒词，命中立即重播并重置窗口
+        if infer(b'K' + pcm) == b'K':
+            now = time.monotonic()
+            if now - _last_ack["t"] < 1.5:
+                # 1.5 秒内重复命中：视为同一次唤醒的余音，不重播
+                log('rehit_suppressed', gap=round(now - _last_ack["t"], 2))
+                infer(b'R')
+                segment = []
+                pre.clear()
+                continue
+            log('rehit')
+            if acknowledge:
+                acknowledge(force=True)
+                _last_ack["t"] = now
+            ack_done = True
+            infer(b'R')
+            deadline = end + 8 * RATE
+            segment = []
+            pre.clear()
+            continue
         state = infer(b'V' + pcm)
         if not segment:
             pre.append(pcm)
@@ -298,36 +327,76 @@ def commands(hit, prefix, next_frame, infer, log, acknowledge=None):
                 log('command_asr', start=start, end=end)
                 yield next_frame.padded(segment, end)
             segment = []
-        # The only path here after yielding a segment is an empty/ignored
-        # transcript. A connected command exits the generator before this point.
-        if not segment and acknowledge and not next_frame.pending and end >= hit + 12 * FRAME:
-            if acknowledge():
-                acknowledge = None
+        # 本次唤醒只应答一次（ack_done 防死循环）
+        if (not segment and acknowledge and not ack_done
+                and not next_frame.pending and end >= hit + 12 * FRAME):
+            if acknowledge(force=True):
+                ack_done = True
+                _last_ack["t"] = time.monotonic()
                 pre.clear()
                 infer(b'R')
-                end = None
-                continue
         if not segment and end >= deadline:
             log('timeout', end=end)
             return
 
 
-def play_ack(device, muted, caught_up, log):
-    # Drain any audio accumulated during ASR before deciding to speak.
-    if not caught_up():
-        return False
-    muted.set()
+WAKE_COUNT = {"n": 0, "last": 0.0}   # 连续唤醒计数（60 秒内累加）
+
+
+def _ack_wav():
+    """每次唤醒都回「在」。生成的文件优先，否则回退 ack.wav。"""
+    import os as _os
+    now = time.monotonic()
+    if now - WAKE_COUNT["last"] > 60:
+        WAKE_COUNT["n"] = 0
+    WAKE_COUNT["last"] = now
+    WAKE_COUNT["n"] += 1
+    # 播报用的 wav 文件名（预先合成在 tts_mem）
     try:
-        if not caught_up():
-            return False
-        subprocess.run(['aplay', '-q', '-D', device, str(ROOT / 'ack.wav')],
-                       check=True, timeout=3)
-        log('ack_played')
-        time.sleep(.12)
+        import fast_tts
+        word = "在"   # 用户要求：每次唤醒都回「在」
+        fp = _os.path.join("/data/ai_cpe/tts_mem", fast_tts._key(word) + ".wav")
+        if _os.path.exists(fp):
+            return fp, word
+    except Exception:
+        pass
+    return None, ""
+
+
+def play_ack(device, muted, caught_up, log, frames=None, force=False):
+    # force=True 时不检查队列（连续唤醒场景，队列里必然有积压帧）
+    if not force and not caught_up():
+        return False
+    # 不静音麦克风：ack 只 0.5 秒，静音会导致漏掉紧接着的唤醒词
+    try:
+        _fp, _word = _ack_wav()
+        _target = _fp if _fp else str(ROOT / 'ack.wav')
+        # 连续播放时声卡可能还没释放，短暂等待后重试一次
+        rc = None
+        for attempt in (0, 1):
+            r = subprocess.run(['aplay', '-q', '-D', device, _target],
+                               capture_output=True, timeout=5)
+            rc = r.returncode
+            if rc == 0:
+                break
+            if attempt == 0:
+                err = (r.stderr or b'')[:80].decode('utf-8', 'replace')
+                log('ack_retry', rc=rc, err=err)
+                time.sleep(0.15)
+        if rc == 0:
+            log('ack_played', word=_word, nth=WAKE_COUNT["n"])
+            time.sleep(.12)
+        else:
+            log('ack_failed', rc=rc)
     except (OSError, subprocess.SubprocessError) as exc:
         log('ack_failed', error=type(exc).__name__)
     finally:
-        muted.clear()
+        # 静音期间丢帧，恢复后帧号会跳变 → 标记一次重同步
+        if frames is not None:
+            try:
+                frames.resync = True
+            except Exception:
+                pass
     return True
 
 
@@ -425,9 +494,32 @@ def lamp_keyword(infer, pcm):
 
 def read_command(va, pcm, log, infer=None):
     text = recognize(va, pcm)
+    log('asr_text', text=text, n=len(pcm))
     if text and va.is_garbage(text):
         log('asr_rejected', reason='repetition')
         return ''
+    # ---- 噪声过滤：误转写的碎片不送大模型 ----
+    _t = (text or '').strip()
+    if _t:
+        # 1) 纯英文单词（ASR 偶发把中文音转英文）
+        if re.fullmatch(r'[A-Za-z]{1,15}', _t):
+            log('asr_rejected', reason='english_noise', text=_t)
+            return ''
+        # 2) 重复碎片（好的好的我的我的）
+        if re.search(r'(.{1,3})\1{1,}', _t) and len(_t) <= 20:
+            log('asr_rejected', reason='repeat_fragment', text=_t)
+            return ''
+        # 3) 无中文无数字
+        if not re.search(r'[\u4e00-\u9fff0-9]', _t):
+            log('asr_rejected', reason='no_content', text=_t)
+            return ''
+        # 4) 极短且无提问/命令特征
+        _ask = re.search(r'(吗|呢|什么|怎么|多少|几点|几号|哪里|哪|谁|为什么|'
+                         r'开|关|查|看|播|放|停|来|去|设|定|提醒|叫|说)', _t)
+        _cn = len(re.findall(r'[\u4e00-\u9fff]', _t))
+        if _cn < 3 and not _ask and not re.search(r'[0-9]', _t):
+            log('asr_rejected', reason='too_short_no_intent', text=_t)
+            return ''
     if bulb_action(text) or len(pcm) > RATE * 2 * 3:
         return text
     # Only explicit near-command patterns can be repaired. A keyword
@@ -468,9 +560,17 @@ def followup_text(va, pcm, log=lambda *a, **kw: None, infer=None):
     if re.fullmatch(r'[零一二三四五六七八九十百千万两点0-9.]+(?:加|减|乘以?|除以?|[+*/-])[零一二三四五六七八九十百千万两点0-9.]+(?:等于几|等于多少|是多少)?', text):
         return text
     city = va.extract_city(text)
+    # 容错：ASR 常把「天气」听成「天汽/天启/天器/天齐」，归一后再匹配
+    norm = (text.replace('天汽', '天气').replace('天启', '天气')
+                .replace('天器', '天气').replace('天齐', '天气'))
     if city and re.fullmatch(r'(?:今天|现在)?' + re.escape(city) +
-                             r'(?:市)?(?:今天|现在)?(?:什么天气|天气怎么样|天气如何|天气|几度|气温多少)', text):
-        return text
+                             r'(?:市)?(?:今天|现在)?(?:什么天气|天气怎么样|天气如何|天气|几度|气温多少)', norm):
+        return norm
+    # 未报城市名时用默认城市（例如「今天天气怎么样」）
+    if not city and re.fullmatch(
+            r'(?:今天|现在)?(?:的)?(?:什么天气|天气怎么样|天气如何|天气|几度|气温多少)', norm):
+        log('weather_default_city', city=getattr(va, 'DEFAULT_CITY', '上海'))
+        return norm
     if city and re.fullmatch(r'(?:今天|现在)?' + re.escape(city) + r'(?:什么天|天气怎|天气怎么)', text):
         log('clarify', reason='partial_weather')
         return REPEAT
@@ -544,6 +644,64 @@ def reply(va, text, log=lambda *args, **kwargs: None, followup=False):
     return '这项操作暂时不支持。'
 
 
+def level_speech(data, rate):
+    # Adjust the whole utterance once, preserving dynamics and peak headroom.
+    step = 2 * (rate // 50)
+    peak = audioop.max(data, 2)
+    if peak < 300:
+        return data
+    levels = [audioop.rms(data[i:i+step], 2) for i in range(0, len(data), step)]
+    active = [v for v in levels if v > max(100, peak // 50)]
+    if not active:
+        return data
+    rms = (sum(v*v for v in active) / len(active)) ** .5
+    return audioop.mul(data, 2, min(24500 / peak, 3.0, 3100 / rms))
+
+
+def write_voice(target, data, rate=RATE):
+    with wave.open(str(target), 'wb') as out:
+        out.setparams((1, 2, rate, 0, 'NONE', ''))
+        out.writeframes(data)
+
+
+def phrase_audio(answer, target):
+    # Only exact, validated values may select a local fragment.
+    clock = re.fullmatch(r'现在是(早上|上午|下午|晚上|凌晨)([0-9]{1,2})点([0-9]{1,2})分', answer)
+    weather = re.fullmatch(r'(上海)现在([一-鿿]{1,6})，(-?[0-9]{1,2})度', answer)
+    if clock:
+        period, hour, minute = clock.groups()
+        if not (1 <= int(hour) <= 12 and 0 <= int(minute) < 60):
+            return None
+        hour24 = int(hour) % 12 + (12 if period in ('下午','晚上') else 0)
+        names = ['h%02d' % hour24]
+        if int(minute):
+            names.append('m%02d' % int(minute))
+        pause = 0
+        source = 'clock_voice'
+    elif weather:
+        city, sky, temp = weather.groups()
+        names = [city + sky, 't%d' % int(temp)]
+        pause = 120
+        source = 'weather_voice'
+    else:
+        return None
+    parts = []
+    try:
+        for name in names:
+            with wave.open(str(ROOT / 'phrases' / (name + '.wav')), 'rb') as src:
+                if src.getparams()[:3] != (1, 2, RATE):
+                    return None
+                raw = src.readframes(src.getnframes())
+                if len(raw) != src.getnframes()*2 or audioop.max(raw, 2) < 300:
+                    return None
+                parts.append(raw)
+    except (OSError, EOFError, wave.Error):
+        return None
+    gap = bytes(2 * RATE * pause // 1000)
+    write_voice(target, gap.join(parts) + bytes(3200))
+    return source
+
+
 def time_audio(va, answer, target):
     # Use the same clip numbering as voice_assistant.play_time_fast.
     match = re.fullmatch(r'现在是(早上|上午|下午|晚上|凌晨)([0-9]+)点([0-9]+)分', answer)
@@ -589,14 +747,38 @@ def play_local(va, answer):
             return 'sum_clip'
     with tempfile.TemporaryDirectory(dir='/tmp') as directory:
         target = str(Path(directory) / 'answer.wav')
-        fast = time_audio(va, answer, target)
-        if not fast:
+        source = phrase_audio(answer, target)
+        if not source and time_audio(va, answer, target):
+            source = 'time_clip'
+        if not source:
             ok, _ = va.local_synthesize(answer, target, timeout=25)
             if not ok:
                 raise IOError('local synthesis failed')
+            source = 'synthesis'
+            with wave.open(target, 'rb') as src:
+                if src.getparams()[:2] == (1, 2):
+                    rate = src.getframerate()
+                    data = src.readframes(src.getnframes())
+                    target = str(Path(directory) / 'balanced.wav')
+                    write_voice(target, level_speech(data, rate), rate)
         subprocess.run(['aplay', '-q', '-D', va.PLAY_DEV, target],
                        check=True, timeout=25)
-        return "time_clip" if fast else "synthesis"
+        return source
+
+
+try:
+    sys.path.insert(0, "/data/ai_cpe")
+    import voice_state as _vs
+except Exception:
+    _vs = None
+
+
+def _set_state(st, detail=""):
+    if _vs:
+        try:
+            _vs.set_state(st, detail)
+        except Exception:
+            pass
 
 
 def run(va):
@@ -604,9 +786,9 @@ def run(va):
     va.SG_NLU_URL = ""
     import local_tts
     local_tts.TTS_ENGINE = "piper"  # The legacy module reads its setting at import time.
-    va.PLAY_DEV = os.getenv('PLAY_DEV', 'plughw:CARD=Audio,DEV=0')
+    va.PLAY_DEV = os.getenv("PLAY_DEV", "plughw:CARD=J710,DEV=0")
     os.environ.update(TTS_OUTPUT='local', VOICE_TTS_ENGINE='piper', TTS_BACKEND='local')
-    args = model_args(ROOT / 'model' if (ROOT / 'model').is_dir() else va.KWS_DIR, os.getenv('VOICE_KWS_THRESHOLD', '0.25'))
+    args = model_args(ROOT / 'model' if (ROOT / 'model').is_dir() else va.KWS_DIR, os.getenv("VOICE_KWS_THRESHOLD", "0.15"))
     glibc = '/data/ai_cpe/glibc'
     cmd = [glibc + '/ld-linux-aarch64.so.1', '--library-path',
            str(ROOT / 'sherpa_onnx/lib') + ':' + glibc, str(ROOT / 'wake_worker')] + args
@@ -616,14 +798,18 @@ def run(va):
     def log(event, **fields):
         va.vlog('stream_' + event, monotonic=time.monotonic(), epoch=epoch, **fields)
 
-    log('config', version='1.1.8', device=va.REC_DEV, params=args[-3:], sherpa='1.13.4',
+    log('config', version='1.1.9', device=va.REC_DEV, params=args[-3:], sherpa='1.13.4',
         hashes={Path(f).name: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in args[:-3]})
     fault_since = None
+    _set_state("sleep", "待机，等待唤醒词")
     while True:
         try:
             with worker(cmd) as infer, capture(va.REC_DEV) as (get, discard, muted, caught_up):
-                def acknowledge():
-                    return play_ack(va.PLAY_DEV, muted, caught_up, log)
+                _frames_holder = {"f": None}
+
+                def acknowledge(force=False):
+                    return play_ack(va.PLAY_DEV, muted, caught_up, log,
+                                    _frames_holder["f"], force=force)
 
                 epoch += 1
                 # Confirm capture is advancing before announcing recovery.
@@ -635,10 +821,16 @@ def run(va):
                 follow = None
                 while True:
                     log('followup' if follow else 'idle')
+                    _set_state("sleep" if not follow else "listening",
+                               "等待唤醒词" if not follow else "等待追问")
                     def receive():
                         return initial.popleft() if initial else get()
                     frames = AudioFrames(receive)
+                    _frames_holder["f"] = frames
                     hit, prefix = listen(frames, infer, log, follow)
+                    if hit is not None:
+                        _set_state("awake", "检测到唤醒词")
+                        _set_state("listening", "等待用户讲话")
                     follow = None
                     text = ''
                     if hit is None:
@@ -646,6 +838,7 @@ def run(va):
                     else:
                         with feedback(log):
                             for pcm in commands(hit, prefix, frames, infer, log, acknowledge):
+                                _set_state("asr", "识别命令中")
                                 text = read_command(va, pcm, log, infer)
                                 if text:
                                     break
@@ -656,8 +849,10 @@ def run(va):
                         try:
                             discard()
                             log('executing')
+                            _set_state("thinking", "思考/查询中")
                             answer = reply(va, text, log, followup=hit is None)
                             if answer:
+                                _set_state("speaking", "播报中")
                                 source = play_local(va, answer)
                                 log('played', source=source)
                                 if text is REPEAT or not any(w in text for w in va.EXIT_WORDS):
