@@ -1,0 +1,73 @@
+START 2026-12-21 13:58:54 duration 660
+t=0s not_walking 计数 {'not_walking': 1}
+t=1s not_walking 计数 {'not_walking': 2}
+t=60s not_walking 计数 {'not_walking': 39, 'unknown': 1}
+t=61s not_walking 计数 {'not_walking': 40, 'unknown': 1}
+t=120s not_walking 计数 {'not_walking': 77, 'unknown': 1}
+t=180s not_walking 计数 {'not_walking': 114, 'unknown': 1}
+t=240s not_walking 计数 {'not_walking': 150, 'unknown': 1}
+t=241s not_walking 计数 {'not_walking': 151, 'unknown': 1}
+t=300s not_walking 计数 {'not_walking': 184, 'unknown': 1, 'walking': 3}
+t=360s not_walking 计数 {'not_walking': 220, 'unknown': 1, 'walking': 3}
+t=361s not_walking 计数 {'not_walking': 221, 'unknown': 1, 'walking': 3}
+t=421s not_walking 计数 {'not_walking': 256, 'unknown': 1, 'walking': 3}
+t=480s not_walking 计数 {'not_walking': 292, 'unknown': 1, 'walking': 3}
+t=540s not_walking 计数 {'not_walking': 325, 'unknown': 4, 'walking': 3}
+t=541s not_walking 计数 {'not_walking': 326, 'unknown': 4, 'walking': 3}
+ERR 579.6 Expecting value: line 1 column 1 (char 0)
+ERR 581.1 Expecting value: line 1 column 1 (char 0)
+ERR 582.6 Expecting value: line 1 column 1 (char 0)
+ERR 584.1 Expecting value: line 1 column 1 (char 0)
+ERR 585.6 Expecting value: line 1 column 1 (char 0)
+ERR 587.1 Expecting value: line 1 column 1 (char 0)
+ERR 588.5 Expecting value: line 1 column 1 (char 0)
+ERR 590.0 Expecting value: line 1 column 1 (char 0)
+ERR 591.6 Expecting value: line 1 column 1 (char 0)
+ERR 593.1 Expecting value: line 1 column 1 (char 0)
+ERR 594.5 Expecting value: line 1 column 1 (char 0)
+ERR 596.0 Expecting value: line 1 column 1 (char 0)
+ERR 597.4 Expecting value: line 1 column 1 (char 0)
+ERR 598.9 Expecting value: line 1 column 1 (char 0)
+ERR 600.4 Expecting value: line 1 column 1 (char 0)
+ERR 601.8 Expecting value: line 1 column 1 (char 0)
+ERR 603.3 Expecting value: line 1 column 1 (char 0)
+ERR 604.8 Expecting value: line 1 column 1 (char 0)
+ERR 606.3 Expecting value: line 1 column 1 (char 0)
+ERR 607.7 Expecting value: line 1 column 1 (char 0)
+ERR 609.2 Expecting value: line 1 column 1 (char 0)
+ERR 610.7 Expecting value: line 1 column 1 (char 0)
+ERR 612.2 Expecting value: line 1 column 1 (char 0)
+ERR 613.6 Expecting value: line 1 column 1 (char 0)
+ERR 615.2 Expecting value: line 1 column 1 (char 0)
+ERR 616.6 Expecting value: line 1 column 1 (char 0)
+ERR 618.1 Expecting value: line 1 column 1 (char 0)
+ERR 619.6 Expecting value: line 1 column 1 (char 0)
+ERR 621.0 Expecting value: line 1 column 1 (char 0)
+ERR 622.5 Expecting value: line 1 column 1 (char 0)
+ERR 624.0 Expecting value: line 1 column 1 (char 0)
+ERR 625.4 Expecting value: line 1 column 1 (char 0)
+ERR 626.9 Expecting value: line 1 column 1 (char 0)
+ERR 628.4 Expecting value: line 1 column 1 (char 0)
+ERR 629.9 Expecting value: line 1 column 1 (char 0)
+ERR 631.4 Expecting value: line 1 column 1 (char 0)
+ERR 632.8 Expecting value: line 1 column 1 (char 0)
+ERR 634.3 Expecting value: line 1 column 1 (char 0)
+ERR 635.8 Expecting value: line 1 column 1 (char 0)
+ERR 637.3 Expecting value: line 1 column 1 (char 0)
+ERR 638.7 Expecting value: line 1 column 1 (char 0)
+ERR 640.2 Expecting value: line 1 column 1 (char 0)
+ERR 641.7 Expecting value: line 1 column 1 (char 0)
+ERR 643.2 Expecting value: line 1 column 1 (char 0)
+ERR 644.6 Expecting value: line 1 column 1 (char 0)
+ERR 646.1 Expecting value: line 1 column 1 (char 0)
+ERR 647.6 Expecting value: line 1 column 1 (char 0)
+ERR 649.0 Expecting value: line 1 column 1 (char 0)
+ERR 650.5 Expecting value: line 1 column 1 (char 0)
+ERR 652.0 Expecting value: line 1 column 1 (char 0)
+ERR 653.5 Expecting value: line 1 column 1 (char 0)
+ERR 655.0 Expecting value: line 1 column 1 (char 0)
+ERR 656.5 Expecting value: line 1 column 1 (char 0)
+ERR 657.9 Expecting value: line 1 column 1 (char 0)
+ERR 659.4 Expecting value: line 1 column 1 (char 0)
+SUMMARY {'not_walking': 348, 'unknown': 4, 'walking': 3} 总秒数 355
+END 2026-12-21 14:09:54

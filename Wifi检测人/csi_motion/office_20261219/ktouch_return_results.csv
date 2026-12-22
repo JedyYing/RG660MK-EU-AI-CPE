@@ -1,0 +1,2 @@
+trace,seconds,frames,fps,max_gap_ms,rearms,usable,extra_changes,raw_pairs,raw_spikes,coincident,filtered_pairs,filtered_spikes,bk_known,bk_motion,bk_on_known,motion,no_motion,unknown
+ktouch_return_67I3I4,120,565,4.71,1046.9,5,453,187,559,51,47,428,4,120,87,79,31,77,12

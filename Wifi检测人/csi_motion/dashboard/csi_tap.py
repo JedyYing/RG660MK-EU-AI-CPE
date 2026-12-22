@@ -11,6 +11,28 @@ import time
 from pathlib import Path
 
 LIMIT = 64 * 1024 * 1024
+MAX_SECONDS = 600
+
+
+def duration_request(seconds):
+    if not 1 <= seconds <= MAX_SECONDS:
+        raise ValueError(f'duration must be 1..{MAX_SECONDS} seconds')
+    # Preserve the original 1-byte request for existing clients.
+    if seconds <= 150:
+        return bytes([seconds])
+    return b'\xff' + seconds.to_bytes(2, 'big')
+
+
+def read_duration(conn):
+    data = conn.recv(1)
+    if data == b'\xff':
+        data = b''
+        while len(data) < 2:
+            part = conn.recv(2 - len(data))
+            if not part:
+                raise ValueError('incomplete duration')
+            data += part
+    return int.from_bytes(data, 'big')
 
 
 def line(data):
@@ -58,8 +80,8 @@ class Tap:
             with conn:
                 try:
                     conn.settimeout(2)
-                    seconds = int.from_bytes(conn.recv(1), 'big')
-                    if 1 <= seconds <= 150:
+                    seconds = read_duration(conn)
+                    if 1 <= seconds <= MAX_SECONDS:
                         self.record(conn, seconds)
                 except (OSError, ValueError, TypeError) as exc:
                     print('CSI trace:', exc, file=sys.stderr)
@@ -111,7 +133,7 @@ def collect(path, seconds, out):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(seconds + 6)
         client.connect(str(path))
-        client.sendall(bytes([seconds]))
+        client.sendall(duration_request(seconds))
         with client.makefile('rb') as stream:
             for raw in stream:
                 out.write(raw)
@@ -126,6 +148,6 @@ if __name__ == '__main__':
     parser.add_argument('socket')
     parser.add_argument('seconds', type=int)
     args = parser.parse_args()
-    if not 1 <= args.seconds <= 150:
-        parser.error('duration must be 1..150 seconds')
+    if not 1 <= args.seconds <= MAX_SECONDS:
+        parser.error(f'duration must be 1..{MAX_SECONDS} seconds')
     sys.exit(0 if collect(args.socket, args.seconds, sys.stdout.buffer) else 2)

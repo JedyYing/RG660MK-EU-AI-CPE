@@ -1,5 +1,7 @@
 """RG660MK demonstration link selection. Only probe the two lab peers."""
 import ipaddress
+import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -8,6 +10,13 @@ from csilib import mwctl
 
 PHONE = '92:77:ac:52:6a:d0'
 BULB = 'd8:fc:92:b8:b1:41'
+
+
+def fixed_phone():
+    mac = os.getenv('CSI_FIXED_PHONE','').lower()
+    if mac and not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}',mac):
+        raise ValueError('Invalid CSI_FIXED_PHONE')
+    return mac
 
 
 def links(stations, leases, arp):
@@ -21,8 +30,10 @@ def links(stations, leases, arp):
         words = line.split()
         if len(words) >= 6 and words[2] == '0x2' and words[5] == 'br-lan':
             addresses[words[3].lower()] = words[0]
+    fixed = fixed_phone()
+    peers = ((fixed,34),) if fixed else ((PHONE,34),(BULB,2))
     return [(mac, str(ipaddress.IPv4Address(addresses[mac])), frame_type)
-            for mac, frame_type in ((PHONE, 34), (BULB, 2))
+            for mac, frame_type in peers
             if mac in associated and mac in addresses]
 
 

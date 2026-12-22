@@ -1,0 +1,6 @@
+record,start,end,valid,unknown,motion,rx1_votes,rx2_votes,rx3_votes
+empty,0,600,0,600,0,0,0,0
+empty_stim,0,120,115,5,0,0,0,0
+empty_stim,123,300,169,8,0,0,0,0
+person_moving,0,180,118,62,0,0,0,12
+person_walking,0,180,173,7,83,87,76,95

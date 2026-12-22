@@ -191,6 +191,43 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        """POST /attr  {"img": "<base64 jpg>"} → 人脸框+性别属性。
+
+        板子看板把当前帧（或裁出的人脸）发过来，直接推理，不重新抓设备画面，
+        保证属性与看板显示的帧一致。
+        """
+        path = self.path.split("?", 1)[0]
+        if path != "/attr":
+            self._send(404, json.dumps({"ok": False, "error": "not found"}))
+            return
+        if not core.auth_ok(self.headers.get("Authorization"), core.LOCAL_TOKEN):
+            self._deny()
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > 8 * 1024 * 1024:
+                raise ValueError("payload size")
+            req = json.loads(self.rfile.read(n).decode("utf-8"))
+            raw = base64.b64decode(req.get("img") or "")
+            if len(raw) < 100:
+                raise ValueError("empty image")
+            import numpy as np
+            arr = np.frombuffer(raw, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is None:
+                raise ValueError("decode failed")
+            res = core.analyse(img)
+            self._send(200, json.dumps({
+                "ok": True,
+                "w": int(img.shape[1]),
+                "h": int(img.shape[0]),
+                "faces": res["faces"],
+                "ms": res["elapsed_ms"],
+            }, ensure_ascii=False))
+        except Exception as e:
+            self._send(400, json.dumps({"ok": False, "error": str(e)[:120]}))
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/healthz":                    # 存活探测：只返回 ok，不含任何画面或属性数据

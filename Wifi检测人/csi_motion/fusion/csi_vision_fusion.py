@@ -40,7 +40,7 @@ VIS_URL = "http://127.0.0.1:8765/vision/face"
 VIS_TOKEN_FILE = "/data/ai_cpe/demo/data/api-token"
 VIS_HEADER = "X-AI-Service-Token"
 
-CSI_URL = "http://127.0.0.1:8098/api/state"
+CSI_URL = "http://192.168.1.1:8096/api/state"   # 2026-12-22: 改接 csi_walk_v6 (8096)，老 8098 已停
 VISION_RUNNER = "/data/ai_cpe/demo/bin/vision_runner_wrapper"
 
 VLM_ENDPOINT = "https://ai.phicotek.com/api/llmrouter/v1/chat/completions"
@@ -49,6 +49,10 @@ VLM_KEY_ENVFILE = "/data/hermes/.hermes/.env"
 
 SNAP_DIR = "/data/ai_cpe/demo/media/fusion"
 SNAP_PATH = os.path.join(SNAP_DIR, "latest.jpg")
+
+# ai_service：含身份库匹配的人脸接口（身份识别的唯一权威来源）
+AI_FACE_API = "http://127.0.0.1:8765/vision/face"
+AI_TOKEN_FILE = "/data/ai_cpe/demo/data/api-token"
 
 # 性别缓存的生效时间（秒）：同一张脸不重复问云端，省钱
 GENDER_TTL = 90
@@ -99,6 +103,7 @@ class Fusion:
             "person": False,          # 摄像头检出人
             "faces": 0,
             "face_score": None,
+            "face_rows": [],          # 多脸明细：[{label,who,matched}]，最多 5 行
             "gender": None,           # 男性 / 女性 / None
             "gender_source": None,    # vlm | cache | None
             "activity": False,        # CSI 检出活动
@@ -133,8 +138,35 @@ class Fusion:
         except Exception as exc:  # noqa: BLE001
             return False, f"抓帧失败 {exc}"
 
+    def _detect_face_via_service(self):
+        """调 ai_service /vision/face：含身份库匹配，返回 subject_id/matched。"""
+        payload = json.dumps({"input": {"path": SNAP_PATH}}).encode()
+        req = urllib.request.Request(AI_FACE_API, data=payload, method="POST")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with open(AI_TOKEN_FILE, "rb") as fh:
+                tok = fh.read().decode("utf-8", "ignore").strip()
+        except OSError:
+            tok = ""
+        if tok:
+            req.add_header("X-AI-Service-Token", tok)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = json.loads(r.read().decode())
+        if not body.get("ok"):
+            err = body.get("error") or {}
+            raise RuntimeError(str(err.get("code") or err)[:120])
+        return body.get("result") or {}
+
     def detect_face(self):
-        """直连 vision_runner_wrapper（绕过 ai_service 的单并发 semaphore，避免 429）。"""
+        """优先走 ai_service（含身份匹配）；失败再回落直连 vision_runner。"""
+        try:
+            return self._pack_faces(self._detect_face_via_service())
+        except Exception as exc:  # noqa: BLE001
+            self._face_svc_err = str(exc)[:100]
+        return self._detect_face_bare()
+
+    def _detect_face_bare(self):
+        """直连 vision_runner_wrapper：只做人脸检测，不含身份库匹配。"""
         payload = {
             "version": "1",
             "operation": "face",
@@ -161,19 +193,42 @@ class Fusion:
         if not body.get("ok"):
             raise RuntimeError(str(body.get("error"))[:120])
         result = body.get("result") or {}
+        return self._pack_faces(result)
+
+    def _pack_faces(self, result):
+        """把 ai_service / vision_runner 的 faces 统一成融合服务内部结构。"""
         faces = result.get("faces") or []
         best = 0.0
-        for f in faces:
+        detail_faces = []
+        for idx, f in enumerate(faces, 1):
             try:
-                best = max(best, float(f.get("score") or 0))
+                sc = float(f.get("score") or 0)
             except (TypeError, ValueError):
-                pass
-        return {"count": len(faces), "score": round(best, 4) if faces else None}
+                sc = 0.0
+            best = max(best, sc)
+            sid = (f.get("subject_id") or "").strip()
+            matched = bool(f.get("matched")) or (sid not in ("", "unknown"))
+            detail_faces.append({
+                "idx": idx,
+                "subject_id": sid if matched else None,
+                "matched": matched,
+                "score": round(sc, 4),
+            })
+        return {"count": len(faces), "score": round(best, 4) if faces else None,
+                "list": detail_faces}
 
-    def ask_gender(self):
-        """云端 VLM 判性别。只在检出人脸时调用，结果缓存 GENDER_TTL 秒。"""
+    def invalidate_gender(self):
+        """清空性别缓存，下一次判定必然问云端。"""
+        self.last_gender = None
+        self.last_gender_at = 0.0
+
+    def ask_gender(self, force=False):
+        """云端 VLM 判性别。只在检出人脸时调用，结果缓存 GENDER_TTL 秒。
+
+        force=True 时跳过缓存，强制重新问云端（用于现场验证判定是否准确）。
+        """
         now = time.time()
-        if self.last_gender and (now - self.last_gender_at) < GENDER_TTL:
+        if not force and self.last_gender and (now - self.last_gender_at) < GENDER_TTL:
             return self.last_gender, "cache"
         key = _vlm_key()
         if not key:
@@ -216,9 +271,29 @@ class Fusion:
             return None, None
 
     def read_csi(self):
+        """读 CSI 服务状态。兼容两套字段：
+        旧 (8098 csi_daemon): {present, score, error}
+        新 (8096 csi_walk_v6): {state: 'motion'|'quiet'|'unknown', valid, votes, rx}
+        """
         try:
             with urllib.request.urlopen(CSI_URL, timeout=4) as resp:
                 d = json.loads(resp.read().decode())
+            if d.get("version") == 6:
+                state = d["state"]
+                if state not in ("motion", "quiet", "unknown"):
+                    raise ValueError("invalid CSI state")
+                reason = d.get("reason")
+                if time.time() - d["ts"] > 10:
+                    state, reason = "unknown", "stale"
+                return {
+                    "ok": True, "version": 6, "state": state,
+                    "activity": state == "motion", "score": None,
+                    "present": None if state == "unknown" else state == "motion",
+                    "valid": d["valid"], "votes": len(d.get("votes", [])),
+                    "reason": reason, "ts": d["ts"], "error": None,
+                }
+            if "present" not in d:
+                raise ValueError("unsupported CSI response")
             return {
                 "ok": True,
                 "activity": bool(d.get("present")),
@@ -254,9 +329,26 @@ class Fusion:
                 self.face_fail_streak = 0
                 if st["person"]:
                     self.last_person_at = time.time()
-                    gender, src = self.ask_gender()
+                    gender, src = self.ask_gender(force=getattr(self, "force_gender_next", False))
                     st["gender"] = gender
                     st["gender_source"] = src
+                    # 多脸明细：每张脸一行「性别N · 姓名|未录入」
+                    face_list = face.get("list") or []
+                    rows = []
+                    for item in face_list[:5]:          # 最多显示 5 行
+                        fg = gender or "性别待判定"
+                        if item.get("matched") and item.get("subject_id"):
+                            who = item["subject_id"]
+                        else:
+                            who = "未录入"
+                        rows.append({
+                            "label": "%s%d" % (fg, item.get("idx") or len(rows) + 1),
+                            "who": who,
+                            "matched": bool(item.get("matched")),
+                        })
+                    st["face_rows"] = rows
+                else:
+                    st["face_rows"] = []
             except BackoffWait:
                 # 退避期内：只提示，不计失败、不延长退避
                 remain = max(0, int(self.face_backoff_until - time.time()))
@@ -295,6 +387,8 @@ class Fusion:
         st["csi_score"] = csi.get("score")
         st["csi_present"] = csi.get("present")
         st["csi_error"] = csi.get("error")
+        for key in ("version", "state", "valid", "votes", "reason", "ts"):
+            st["csi_" + key] = csi.get(key)
         # 摄像头刚看到人时，即使 CSI 未触发也算有活动（保持显示连续）
         fresh_person = (time.time() - self.last_person_at) < ACTIVITY_TTL
         st["activity"] = bool(csi.get("activity")) or fresh_person
@@ -307,9 +401,15 @@ class Fusion:
             else:
                 st["verdict"] = "有人"
                 st["detail"] = "性别待判定"
-        elif st["activity"]:
+        elif csi.get("activity"):
             st["verdict"] = "检测到活动（CSI）"
             st["detail"] = "摄像头未见人，CSI 探测到运动"
+        elif fresh_person:
+            st["verdict"] = "近期有人活动"
+            st["detail"] = "摄像头近期检测到人"
+        elif csi.get("present") is None:
+            st["verdict"] = "未知"
+            st["detail"] = "CSI 连接异常" if csi.get("error") else "CSI 数据不足"
         elif st["phase"] == "ok":
             st["verdict"] = "无人"
             st["detail"] = ""
@@ -325,9 +425,14 @@ class Fusion:
         with self.lock:
             return dict(self.state)
 
-    def snapshot(self):
+    def snapshot(self, force=False):
         with self.lock:
             return dict(self.state)
+
+    def force_next_gender(self):
+        """标记：下一次判定绕过缓存，强制问云端。"""
+        self.force_gender_next = True
+        self.invalidate_gender()
 
     # ---------- 后台线程 ----------
     def start(self, interval=6.0):
@@ -391,7 +496,7 @@ body{background:#0b1220;color:#e8eef7;font-family:"PingFang SC","Microsoft YaHei
   <div class="meta">
     <div>人脸 <b id="faces">-</b> 张</div>
     <div>性别 <b id="gender">-</b></div>
-    <div>CSI 分数 <b id="csis">-</b></div>
+    <div>CSI 状态 <b id="csis">-</b></div>
     <div>CSI 活动 <b id="csi">-</b></div>
   </div>
   <div class="err" id="err"></div>
@@ -416,7 +521,7 @@ function tick(){
     document.getElementById('detail').textContent=d.detail||'';
     document.getElementById('faces').textContent=(d.faces===null||d.faces===undefined)?'-':d.faces;
     document.getElementById('gender').textContent=d.gender||'—';
-    document.getElementById('csis').textContent=(d.csi_score===null||d.csi_score===undefined)?'-':d.csi_score;
+    document.getElementById('csis').textContent=d.csi_version===6?'V6 '+d.csi_state:(d.csi_score===null||d.csi_score===undefined)?'-':d.csi_score;
     document.getElementById('csi').textContent=d.activity?'是':'否';
     var dot=document.getElementById('dot');
     dot.className='dot '+((d.person||d.activity)?'d-on':'d-off');
@@ -453,6 +558,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"ok": True, "service": "fusion"}, ensure_ascii=False).encode())
             return
         if path == "/fusion":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if (qs.get("fresh") or ["0"])[0] in ("1", "true", "yes"):
+                FUSION.force_next_gender()
             self._send(200, json.dumps(FUSION.snapshot(), ensure_ascii=False).encode())
             return
         if path in ("/", "/view"):

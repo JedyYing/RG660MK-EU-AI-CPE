@@ -1,0 +1,37 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>办公室走动检测 · CSI 6</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.6 system-ui,sans-serif;color:#16324b;background:#eff4f6;margin:0}
+main{width:min(740px,94vw);margin:5vh auto}section{background:white;border:1px solid #dce6ec;border-radius:16px;margin:14px 0;padding:20px}
+h1,h2,p{margin:0 0 8px}h1{font-size:26px}h2{font-size:17px}small,footer{color:#516b7e}strong{display:block;font-size:28px;color:#006c63}
+table{border-collapse:collapse;width:100%;text-align:right;font-size:15px}td,th{padding:8px 1px;border-bottom:1px solid #e6edf1}td:first-child,th:first-child{text-align:left}
+#bar{display:flex;height:22px;margin:14px 0 4px;border-radius:5px;overflow:hidden}#bar i{flex:1}#axis{display:flex;justify-content:space-between}
+</style><main><small>RG660MK　/　CSI 第六版　·　固定音箱</small><h1>办公室走动检测</h1>
+<section><strong id="state">等待数据</strong><div id="detail"></div><small id="info"></small></section>
+<section><h2>三条接收链</h2><table><thead><tr><th>链路</th><th>帧/秒</th><th>变化量</th><th>跨度 dB</th><th>触发</th></tr></thead><tbody id="rows"></tbody></table><small>每秒判断一次。至少两条链连续两次触发才提示走动。</small></section>
+<section><h2>最近 600 次判定</h2><div id="bar"></div><small id="axis"></small><p id="counts"></p><small>绿色为疑似走动，灰色为未触发，橙色为数据不足。</small></section>
+<footer>实验判定，无法判断静坐人员是否在场。终端位置变化、其他移动物体均可能影响结果。</footer></main>
+<script>
+const el=id=>document.getElementById(id),time=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
+async function poll(){
+ try{
+ const res=await fetch('/api/history',{cache:'no-store',signal:AbortSignal.timeout(2500)})
+ const s=await res.json(), h=s.history
+ el('state').textContent=({motion:'疑似有人走动',quiet:'未触发走动提示',unknown:'暂不能判断'})[s.state]
+ el('detail').textContent=({busy:'其他任务正在录制',peer_offline:'等候音箱上线',coverage:'有效采样不足',stale:'采集已中断',starting:'正在启动'})[s.reason]||('有效链路 '+s.valid+' / 3　·　触发 '+s.votes.length+' / 3')
+ el('info').textContent=s.ts?'北京时间 '+time(s.ts)+'　·　累计接收 '+s.frames+' 帧':''
+ el('rows').replaceChildren()
+ for(let k=1;k<=3;k++){
+  let r=s.rx?.[k],row=el('rows').insertRow()
+  for(const val of ['RX'+k,s.per_rx?.[k-1]??'—',r?.change.toFixed(4)??'—',r?.span??'—',!r?'—':s.votes.includes(k)?'是':'否'])row.insertCell().textContent=val
+ }
+ el('bar').replaceChildren()
+ for(const [t,state] of h){const i=document.createElement('i');i.style.background=({motion:'#007c77',quiet:'#d2dee9',unknown:'#e89828'})[state];i.title=time(t);el('bar').append(i)}
+ el('axis').replaceChildren()
+ if(h.length)for(const x of [h[0],h.at(-1)]){let a=document.createElement('span');a.textContent=time(x[0]);el('axis').append(a)}
+ el('counts').textContent='疑似走动 '+h.filter(x=>x[1]==='motion').length+' 次　·　数据不足 '+h.filter(x=>x[1]==='unknown').length+' 次'
+ }catch{el('state').textContent='连接中断';el('detail').textContent='正在重新连接';el('info').textContent='';el('rows').replaceChildren()}
+ finally{setTimeout(poll,1000)}
+}
+poll()
+</script></html>

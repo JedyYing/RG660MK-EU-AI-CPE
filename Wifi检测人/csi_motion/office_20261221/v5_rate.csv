@@ -1,0 +1,5 @@
+section,extra_ping_hz,elapsed_s,accepted_frames,accepted_fps,unknown_polls,walking_polls,polls,max_age_s
+1,0,40.008,163,4.074,3,0,40,1.05
+2,2.5,40.005,210,5.249,4,0,40,1.14
+3,2.5,40.005,152,3.800,7,0,40,1.55
+4,0,40.005,142,3.550,8,0,40,1.46

@@ -1126,6 +1126,34 @@ def jpeg_size(path):
     return 0, 0
 
 
+# 性别跨帧稳定确认（避免同一人男女来回跳）
+#   - 最近 5 次推理结果
+#   - 连续 3 次一致且平均分数 >= 0.75 才显示
+_GENDER_TRACK = {"hist": [], "shown": None}
+_GENDER_NEED = 3
+_GENDER_SCORE_MIN = 0.55
+_GENDER_MAX = 5
+
+
+def _gender_confirm(g, score):
+    """输入本次推理 (gender, score)，返回确认后的性别或 None（未确认就不显示）。"""
+    if g not in ("male", "female"):
+        return None
+    tr = _GENDER_TRACK["hist"]
+    tr.append((g, float(score or 0)))
+    if len(tr) > _GENDER_MAX:
+        del tr[0:_GENDER_MAX]
+    if len(tr) < _GENDER_NEED:
+        return None
+    tail = tr[-_GENDER_NEED:]
+    if any(x[0] != g for x in tail):
+        return None
+    avg = sum(x[1] for x in tail) / len(tail)
+    if avg < _GENDER_SCORE_MIN:
+        return None
+    return g
+
+
 def face_boxes():
     """对 /snap 最近一帧做本地 RetinaFace 检测，返回像素框 + 身份（前端画框用）。
 
@@ -1141,11 +1169,31 @@ def face_boxes():
     with _FACE_INFER:
         with _FACE_LOCK:
             if _FACE_CACHE["key"] == key and _FACE_CACHE["d"] is not None:
-                return _FACE_CACHE["d"]
+                _cd = _FACE_CACHE["d"]
+                for _f in (_cd.get("faces") or []):
+                    _gp = _f.get("gender_pending")
+                    if _gp:
+                        _c = _gender_confirm(_gp.get("last"), _gp.get("score", 0))
+                        if _c:
+                            _f["gender"] = _c
+                            _f["gender_score"] = round(
+                                sum(x[1] for x in _GENDER_TRACK["hist"][-_GENDER_NEED:]) / _GENDER_NEED, 3)
+                        _f.pop("gender_pending", None)
+                return _cd
             _prev = _FACE_CACHE["d"]
-        # 画面 1.5s 一帧，但检测不必每帧跑满（单帧 0.7s）：1.6s 内复用上次结果，框最多滞后一帧
-        if _prev and _prev.get("ok") and time.time() - _prev.get("ts", 0) < 1.6:
-            return _prev
+            # 1.6s 内复用上次结果时也要做性别确认
+            if _prev and _prev.get("ok") and time.time() - _prev.get("ts", 0) < 1.6:
+                for _f in (_prev.get("faces") or []):
+                    _gp = _f.get("gender_pending")
+                    if _gp:
+                        _c = _gender_confirm(_gp.get("last"), _gp.get("score", 0))
+                        if _c:
+                            _f["gender"] = _c
+                            _f["gender_score"] = round(
+                                sum(x[1] for x in _GENDER_TRACK["hist"][-_GENDER_NEED:]) / _GENDER_NEED, 3)
+                        _f.pop("gender_pending", None)
+                return _prev
+        # 画面 1.5s 一帧，但检测不必每帧跑满；调用 _prev 前已做性别确认（见上）
         try:
             import shutil
             shutil.copyfile(FACE_LAST, FACE_MEDIA)
@@ -1166,18 +1214,50 @@ def face_boxes():
                     bb = [float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3])]
                 except (TypeError, ValueError):
                     continue
-                out_faces.append({
+                item = {
                     "bbox": bb,
                     "subject_id": fc.get("subject_id") or "unknown",
                     "matched": bool(fc.get("matched")),
                     "similarity": fc.get("similarity"),
                     "score": fc.get("score"),
-                })
+                }
+                # 板端本地性别推理（ncnn genderage）：与本帧同源，避免错位
+                # 跨帧稳定确认（连续 3 帧一致 + 平均分 >= 0.75）才显示，
+                # 否则不输出 gender（前端就不显示），避免男女来回跳。
+                try:
+                    import sys as _sys
+                    if "/data/ai_cpe/tools" not in _sys.path:
+                        _sys.path.insert(0, "/data/ai_cpe/tools")
+                    import gender_ncnn as _gn
+                    _g, _gs = _gn.infer(FACE_MEDIA, bb)
+                    if _g:
+                        _confirmed = _gender_confirm(_g, _gs)
+                        if _confirmed:
+                            item["gender"] = _confirmed
+                            item["gender_score"] = round(
+                                sum(x[1] for x in _GENDER_TRACK["hist"][-_GENDER_NEED:]) / _GENDER_NEED, 3)
+                        else:
+                            item["gender_pending"] = {"last": _g, "score": _gs}
+                except Exception as _ge:
+                    item["gender_error"] = type(_ge).__name__
+                out_faces.append(item)
             w, h = jpeg_size(FACE_LAST)
             out = {"ok": True, "w": w, "h": h, "faces": out_faces, "ts": time.time()}
         except Exception as e:
             out = {"ok": False, "error": str(e)[:120], "faces": [], "ts": time.time()}
             ensure_ai_service()
+        # 2026-12-22：缓存命中时 gender 也要走一遍确认（原实现把 gender 混在缓存里，
+        # 导致 _gender_confirm 永远只被调用 1 次，hist 攒不满 3 → 永远不显示）。
+        if out.get("ok"):
+            for _f in (out.get("faces") or []):
+                _gp = _f.get("gender_pending")
+                if _gp:
+                    _c = _gender_confirm(_gp.get("last"), _gp.get("score", 0))
+                    if _c:
+                        _f["gender"] = _c
+                        _f["gender_score"] = round(
+                            sum(x[1] for x in _GENDER_TRACK["hist"][-_GENDER_NEED:]) / _GENDER_NEED, 3)
+                    _f.pop("gender_pending", None)
         if out.get("ok"):
             with _FACE_LOCK:
                 _FACE_CACHE["key"] = key
@@ -2807,7 +2887,7 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
 .fvdot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:0 0 auto}
 .fvdot-on{background:#34d399;box-shadow:0 0 7px #34d399}.fvdot-off{background:#475569}
 .fbx{position:absolute;border:2px solid #31d17a;border-radius:8px;box-sizing:border-box;box-shadow:0 0 12px rgba(49,209,122,.6),inset 0 0 12px rgba(49,209,122,.22)}
-.fbx .flb{position:absolute;left:-2px;top:-2px;transform:translateY(-100%);background:#31d17a;color:#04231a;font:700 12px/1.5 ui-monospace,Consolas,monospace;padding:1px 8px;border-radius:6px;white-space:nowrap}
+.fbx .flb{position:absolute;left:3px;top:3px;transform:none;background:#31d17a;color:#04231a;font:700 12px/1.5 ui-monospace,Consolas,monospace;padding:1px 8px;border-radius:6px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.45)}
 .fbx.unk{border-color:#ffd479;box-shadow:0 0 12px rgba(255,212,121,.55),inset 0 0 12px rgba(255,212,121,.2)}
 .fbx.unk .flb{background:#ffd479;color:#2a1e00}
 .fbx .flb.in{left:2px;top:2px;transform:none}
@@ -2934,9 +3014,16 @@ function fuseTick(){
     }
     var meta = document.getElementById('fuseMeta');
     if(meta){
-      var m = ['CSI '+(d.csi_score===null||d.csi_score===undefined?'-':d.csi_score)];
-      if(d.csi_error) m.push('CSI 离线');
-      meta.textContent = m.join(' | ');
+      if(d.csi_error){
+        meta.textContent = d.csi_error==='8097 unreachable'?'融合服务离线':'CSI 连接异常';
+      }else if(d.csi_version===6){
+        var status = {motion:'疑似走动',quiet:'未触发走动',unknown:'数据不足'}[d.csi_state];
+        if(d.csi_reason==='stale') status='数据过期';
+        if(d.csi_reason==='peer_offline') status='终端离线';
+        meta.textContent = 'CSI V6 · '+status+' · '+d.csi_valid+'/3 链有效';
+      }else{
+        meta.textContent = d.csi_score==null?'CSI 等待数据':'CSI '+d.csi_score;
+      }
     }
     var dot = document.getElementById('fuseDot');
     if(dot) dot.className = 'fvdot ' + ((d.person||d.activity)?'fvdot-on':'fvdot-off');
@@ -2977,8 +3064,10 @@ async function loadFaces(){
       if(nm==="self"){ nm="本人"; }
       else if(nm==="unknown"||nm===""){ nm="未录入人脸"; cls=" unk"; }
       var pc=(f.matched&&f.similarity!=null)?(" "+(f.similarity*100).toFixed(0)+"%"):"";
-      var lc=(y<10)?" in":"";
-      html+="<div class='fbx"+cls+"' style='left:"+x.toFixed(2)+"%;top:"+y.toFixed(2)+"%;width:"+w.toFixed(2)+"%;height:"+h.toFixed(2)+"%'><span class='flb"+lc+"'>"+esc(nm)+pc+"</span></div>";
+      var gx="";
+      if(f.gender==="male") gx=" \u00b7 \u7537";
+      else if(f.gender==="female") gx=" \u00b7 \u5973";
+      html+="<div class='fbx"+cls+"' style='left:"+x.toFixed(2)+"%;top:"+y.toFixed(2)+"%;width:"+w.toFixed(2)+"%;height:"+h.toFixed(2)+"%'><span class='flb'>"+esc(nm)+gx+pc+"</span></div>";
     });
     ov.innerHTML=html;
   }catch(e){

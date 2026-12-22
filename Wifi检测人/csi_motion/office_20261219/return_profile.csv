@@ -1,0 +1,11 @@
+segment,start_sec,end_sec,accepted,usable,median_rssi_dbm,rms_to_away
+ktouch_away_3TfXWU,0,30,137,121,-43.0,0.0
+ktouch_away_3TfXWU,30,60,128,108,-43.0,0.0128
+ktouch_away_3TfXWU,60,90,137,112,-43.0,0.01
+ktouch_away_3TfXWU,90,120,135,104,-43.0,0.0158
+ktouch_return_67I3I4,0,30,138,105,-47.0,0.7112
+ktouch_return_67I3I4,30,60,145,116,-47.0,0.6899
+ktouch_return_67I3I4,60,90,141,112,-47.0,0.7393
+ktouch_return_67I3I4,90,120,141,120,-46.0,0.7058
+ktouch_rest,0,30,137,103,-52.0,0.5683
+ktouch_rest,30,60,134,92,-51.0,0.5516

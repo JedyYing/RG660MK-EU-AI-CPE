@@ -1,0 +1,2 @@
+trace,seconds,frames,fps,max_gap_ms,rearms,usable,extra_changes,raw_pairs,raw_spikes,coincident,filtered_pairs,filtered_spikes,bk_known,bk_motion,bk_on_known,motion,no_motion,unknown
+confirmed_walk,60,296,4.93,1003.8,1,270,50,294,35,35,267,0,60,9,7,3,54,3

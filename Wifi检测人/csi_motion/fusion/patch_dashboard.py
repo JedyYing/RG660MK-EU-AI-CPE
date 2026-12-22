@@ -75,9 +75,16 @@ function fuseTick(){
     }
     var meta = document.getElementById('fuseMeta');
     if(meta){
-      var m = ['CSI '+(d.csi_score===null||d.csi_score===undefined?'-':d.csi_score)];
-      if(d.csi_error) m.push('CSI 离线');
-      meta.textContent = m.join(' | ');
+      if(d.csi_error){
+        meta.textContent = d.csi_error==='8097 unreachable'?'融合服务离线':'CSI 连接异常';
+      }else if(d.csi_version===6){
+        var status = {motion:'疑似走动',quiet:'未触发走动',unknown:'数据不足'}[d.csi_state];
+        if(d.csi_reason==='stale') status='数据过期';
+        if(d.csi_reason==='peer_offline') status='终端离线';
+        meta.textContent = 'CSI V6 · '+status+' · '+d.csi_valid+'/3 链有效';
+      }else{
+        meta.textContent = d.csi_score==null?'CSI 等待数据':'CSI '+d.csi_score;
+      }
     }
     var dot = document.getElementById('fuseDot');
     if(dot) dot.className = 'fvdot ' + ((d.person||d.activity)?'fvdot-on':'fvdot-off');

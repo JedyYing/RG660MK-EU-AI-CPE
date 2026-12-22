@@ -32,6 +32,7 @@ CFG = {
 PLAY_DEV   = os.environ.get("VOICE_PLAY_DEV", "plughw:2,0")
 CACHE_DIR  = "/data/ai_cpe/tts_cache"
 MEM_DIR    = "/data/ai_cpe/tts_mem"
+FAST_DIR   = "/data/ai_cpe/tts_mem_fast"   # 快速应答：原速 1.00
 
 # 固定语句（预生成到内存，任务①）
 FIXED_PHRASES = [
@@ -131,7 +132,12 @@ def load_to_mem(text, search_tts_cache=True):
         if k in _mem:
             return _mem[k]
 
-    for d in ([MEM_DIR] if os.path.isdir(MEM_DIR) else []) + [CACHE_DIR]:
+    # 优先原速快速应答，再查 1.20 倍速其他，最后磁盘缓存
+    dirs = []
+    for d in (FAST_DIR, MEM_DIR, CACHE_DIR):
+        if os.path.isdir(d):
+            dirs.append(d)
+    for d in dirs:
         fp = os.path.join(d, k + ".wav")
         if not os.path.exists(fp):
             continue

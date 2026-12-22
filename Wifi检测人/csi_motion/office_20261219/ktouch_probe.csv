@@ -1,0 +1,2 @@
+trace,seconds,frames,fps,max_gap_ms,rearms,usable,extra_changes,raw_pairs,raw_spikes,coincident,filtered_pairs,filtered_spikes,bk_known,bk_motion,bk_on_known,motion,no_motion,unknown
+ktouch_probe,30,136,4.53,1011.0,2,104,52,132,16,12,94,8,30,17,16,12,14,4

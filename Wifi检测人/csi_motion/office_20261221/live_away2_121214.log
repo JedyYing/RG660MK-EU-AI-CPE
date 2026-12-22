@@ -1,0 +1,18 @@
+START 2026-12-21 14:10:32
+t=0s {'not_walking': 1}
+t=1s {'not_walking': 2}
+t=61s {'not_walking': 47}
+t=120s {'not_walking': 90}
+t=121s {'not_walking': 91}
+t=181s {'not_walking': 133}
+t=240s {'not_walking': 174}
+t=241s {'not_walking': 175}
+t=301s {'not_walking': 215, 'unknown': 1}
+t=361s {'not_walking': 257, 'unknown': 1}
+t=420s {'not_walking': 296, 'unknown': 3}
+t=421s {'not_walking': 297, 'unknown': 3}
+t=480s {'not_walking': 338, 'unknown': 3}
+t=540s {'not_walking': 378, 'unknown': 4}
+t=541s {'not_walking': 379, 'unknown': 4}
+SUMMARY {'not_walking': 418, 'unknown': 5} 有效秒 423 错误 0
+END 2026-12-21 14:20:32

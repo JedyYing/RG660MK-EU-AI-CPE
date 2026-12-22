@@ -25,6 +25,8 @@ from urllib.parse import urlparse, parse_qs
 
 from csilib import (CSICapture, MotionDetector, StateWriter, FRAME_TYPE_QOS_DATA)
 from bk_state import BKDetector, BKConfig
+from shadow import Shadow
+from walking import Walking
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE, "data")
@@ -37,6 +39,30 @@ class App:
         self.args = args
         self.lock = threading.Lock()
         self.tap = None
+        self.walking_v4 = None
+        if args.auto_peer and os.environ.get("CSI_WALK_V4") == "1":
+            from walking_v4 import SustainedWalking
+            self.walking_v4 = SustainedWalking()
+        self.walking = Walking()
+        self.history = None
+        self.walking_v5 = None
+        if args.auto_peer and os.environ.get("CSI_WALK_V5") == "1":
+            from live_peer import fixed_phone
+            from walking_v5 import AdaptiveWalking
+            self.fixed_phone = fixed_phone()
+            if not self.fixed_phone:
+                raise ValueError("CSI_WALK_V5 requires CSI_FIXED_PHONE")
+            from walk_history import WalkHistory
+            self.walking_v5 = AdaptiveWalking()
+            self.history = WalkHistory()
+        self.shadow = Shadow()
+        self.profile = None
+        self.profile_channel = None
+        self.channel_checked = 0
+        if getattr(args, 'profile_ref', None):
+            from channel_profile import Profile
+            with open(args.profile_ref) as src:
+                self.profile = Profile(json.load(src))
         self.rearm_count = 0
         self.valid_at = 0
         self.peer = None
@@ -88,7 +114,15 @@ class App:
     # ---------- 采集 ----------
     def switch_peer(self, peer):
         with self.lock:
+            if self.profile:
+                self.profile.reset()
+            self.walking.reset()
+            if self.walking_v4:
+                self.walking_v4.reset()
+            if self.walking_v5:
+                self.walking_v5.reset()
             self.peer = peer
+            self.shadow = Shadow()
             self.valid_at = 0
             self.last_frame = None
             self.selected_rx = None
@@ -97,6 +131,9 @@ class App:
             self.fps_win.clear()
             self.det = BKDetector()
             self._last_event_count = 0
+            if self.history:
+                self.history.new_session(time.monotonic())
+                self.history.observe(time.monotonic(),self.quality())
 
     def on_frame(self, f):
         now = f["host_ts"]
@@ -119,6 +156,26 @@ class App:
                 if not accepted:
                     return
             self.det.push(f)
+            if self.args.auto_peer:
+                self.shadow.push(f)
+                if self.profile:
+                    channel = self.profile_channel if time.monotonic()-self.channel_checked < 5 else None
+                    self.profile.push(f, channel)
+                blocked = self.profile and self.profile.result.get('reason') in ('link','channel')
+                for model in (self.walking, self.walking_v4):
+                    if model is not None:
+                        if blocked:
+                            model.reset()
+                        else:
+                            model.push(f)
+                if self.walking_v5:
+                    supported = (f.get('tx_mac') == self.fixed_phone and
+                                 f.get('rx_path') == 1 and f.get('frame_mode') == 'VHT' and
+                                 f.get('bw') == 20 and f.get('stream') == 65)
+                    if blocked or not supported:
+                        self.walking_v5.reset()
+                    else:
+                        self.walking_v5.push(f)
             self.valid_at = time.monotonic()
             self.cap.last_error = ""
             self.seq += 1
@@ -132,6 +189,8 @@ class App:
             self.fps_win.append(now)
             self.fps_win = [t for t in self.fps_win if now - t <= 5.0]
             self.last_frame = f
+            if self.history:
+                self.history.observe(time.monotonic(),self.quality())
             # 事件落盘
             if len(self.det.events) > self._last_event_count:
                 for ev in self.det.events[self._last_event_count:]:
@@ -170,6 +229,24 @@ class App:
             reason = reason or "CSI 数据已中断"
         meta = {"age_s": round(age, 2) if age is not None else None,
                 "frame_type": self.cap.frame_type, "error": reason}
+        if self.args.auto_peer:
+            meta["walking"] = (dict(state="unknown") if reason else
+                               self.walking.snapshot(time.monotonic_ns()))
+            meta["shadow"] = (dict(state="unknown", score=None) if reason else
+                              self.shadow.snapshot(time.monotonic_ns()))
+        if self.profile:
+            if reason or time.monotonic()-self.channel_checked >= 5:
+                meta['profile'] = dict(state='unknown', distance=None, reason='stale')
+            else:
+                meta['profile'] = self.profile.snapshot(time.monotonic_ns())
+            if meta['profile'].get('reason') in ('link', 'channel', 'stale'):
+                meta['walking'] = dict(state='unknown', reason='link')
+        for name,model in (('walking_v4',self.walking_v4),('walking_v5',self.walking_v5)):
+            if model is not None:
+                if reason or meta['walking'].get('reason') == 'link':
+                    meta[name] = dict(state='unknown')
+                else:
+                    meta[name] = model.snapshot(time.monotonic_ns())
         if reason:
             meta.update(score=None, present=False, state="unknown", fps=0.0,
                         move_rate=None, state_rate=None, diff=None)
@@ -267,6 +344,12 @@ class App:
     def start(self):
         if self.args.auto_peer:
             from live_peer import manage
+            if self.history:
+                from walk_history import monitor
+                threading.Thread(target=monitor, args=(self,), daemon=True).start()
+            if self.profile:
+                from channel_profile import watch_channel
+                threading.Thread(target=watch_channel, args=(self,), daemon=True).start()
             if getattr(self.args, "trace_dir", None):
                 try:
                     from csi_tap import Tap
@@ -312,8 +395,17 @@ def make_handler(app: App):
                 if os.path.exists(p):
                     return self._send(200, open(p, "rb").read(), "text/html; charset=utf-8")
                 return self._send(404, "no dashboard")
+            if u.path == "/presence":
+                with open(os.path.join(BASE, "presence.html"), "rb") as page:
+                    return self._send(200, page.read(), "text/html; charset=utf-8")
             if u.path == "/api/health":
                 return self._send(200, json.dumps({"ok": True, "ts": time.time()}))
+            if u.path == "/api/walk-history" and app.history:
+                with app.lock:
+                    now = time.monotonic()
+                    app.history.observe(now,app.quality())
+                    history = app.history.snapshot(now,time.time())
+                return self._send(200,json.dumps(history))
             if u.path == "/api/events":
                 with app.lock:
                     evs = list(app.det.events)[-200:]
@@ -346,6 +438,10 @@ def make_handler(app: App):
                         "scores": [[s[1], s[2], s[3]] for s in scores],
                     }
                     st.update(app.quality())
+                    if app.history:
+                        now = time.monotonic()
+                        app.history.observe(now,st)
+                        st['walk_sustained'] = app.history.sustained(now)
                 return self._send(200, json.dumps(st, ensure_ascii=False))
             return self._send(404, json.dumps({"error": "not found"}))
 
@@ -375,7 +471,11 @@ def main():
     ap.add_argument("--auto-peer", action="store_true")
     ap.add_argument("--trace-dir", default=os.getenv("CSI_TRACE_DIR"),
                     help="私有诊断套接字目录，仅支持 auto-peer")
+    ap.add_argument("--profile-ref", default=os.getenv("CSI_PROFILE_REF"),
+                    help="固定终端离开参考 JSON，仅用于并行对照")
     args = ap.parse_args()
+    if args.profile_ref and not args.auto_peer:
+        ap.error("--profile-ref requires --auto-peer")
     if args.trace_dir and not args.auto_peer:
         ap.error("--trace-dir requires --auto-peer")
     if args.auto_peer and (args.iface != "ra0" or args.algorithm != "bk" or args.no_config):

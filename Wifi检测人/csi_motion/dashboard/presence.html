@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSI 办公室信道监测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f6;color:#132e40;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(960px,92%);margin:5vh auto}header,.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+header{font-weight:600;color:#476275}a{color:#08685e}h1{margin:22px 0 0;font-size:clamp(25px,4vw,36px)}p{margin:5px 0;color:#506678}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:26px 0 18px}
+section{min-width:0;background:white;padding:22px;border-radius:14px;border:1px solid #dfe7eb}
+h2{font-size:16px;margin:0}strong{font-size:25px;display:block;margin:12px 0;color:var(--ink)}
+b{font-size:23px;color:var(--ink)}canvas{width:100%;height:155px;display:block;margin:14px 0 8px}
+small{color:#577084}footer{border-top:1px solid #ccd9de;padding-top:14px;margin-top:20px}
+@media(max-width:680px){.grid{grid-template-columns:1fr;gap:12px;margin-top:16px}section{padding:16px}main{margin:20px auto}canvas{height:105px}}
+#timeline{display:flex;height:20px;overflow:hidden;border-radius:5px;margin:12px 0 3px;background:#eef2f5}
+#timeline span{display:block;min-width:0}
+#recentLog{font-variant-numeric:tabular-nums;padding:0;list-style:none;margin:6px 0 0}
+#recentLog li{display:flex;justify-content:space-between;border-bottom:1px solid #e4ecef;padding:5px 0}
+#history .row{gap:6px;flex-wrap:wrap}
+#sustained{font-weight:600;color:#275772}
+</style>
+<main>
+<header><span>RG660MK　/　Wi-Fi CSI</span><a href="/">原始看板 ↗</a></header>
+<h1>办公室信道监测</h1>
+<p id="info" aria-live="polite">正在获取数据…</p>
+<section hidden id="candidate" style="margin-top:18px;border-left:5px solid #087569">
+<div class="row"><h2>第五版 · 固定手机链路</h2><small id="refStatus"></small></div>
+<strong id="walk5" role="status"></strong>
+<p id="sustained"></p>
+<p id="features5"></p>
+<small>静止参考需要约 30 秒稳定数据。未建立参考时使用第四版，不能判断人数或静坐人员是否在场。</small>
+</section>
+<section hidden id="history" style="margin-top:16px">
+<div class="row"><h2>第五版走动记录</h2><small>最近 10 分钟内 · 北京时间</small></div>
+<div id="timeline" role="img" aria-label="走动状态时间线"></div>
+<div class="row"><small id="from"></small><small id="to"></small></div>
+<p id="totals"></p>
+<small>绿色为疑似走动，灰色为未检出，橙色为数据不足。下方列出最近五段疑似走动。</small>
+<ul id="recentLog"></ul>
+</section>
+<section style="--ink:#123c66;margin-top:18px;border-left:5px solid #1864a1">
+<div class="row"><h2>第三版 · 走动对照</h2><small>最近 4 秒　|　固定终端</small></div>
+<strong id="walk" role="status">等待有效数据</strong>
+<p id="evidence">正在积累样本</p>
+<small>同时检查信号强度变化和 CSI 幅度变化。未检出走动时，仍可能有人静坐。</small>
+</section>
+<div class="grid">
+<section style="--ink:#09695f"><div class="row"><h2>与离开时的信道差异</h2><b id="dist">—</b></div>
+<strong id="shape">等待样本</strong><p id="detail">固定终端参考</p>
+<canvas id="trend" aria-label="最近一分钟信道差异"></canvas>
+<small>连续 3 次达到 0.15 判为变化，降至 0.08 及以下判为接近参考。</small></section>
+<section style="--ink:#a54519"><div class="row"><h2>近期活动分数</h2><b id="score">—</b></div>
+<strong id="motion">等待样本</strong><p>最近 2 秒的信道波动</p>
+<canvas id="activity" aria-label="最近一分钟活动分数"></canvas>
+<small>分数超过 5 提示活动。静坐时的细微动作也可能触发。</small></section>
+</div>
+<p>曲线显示打开页面后最近 60 秒的数据，虚线表示阈值，缺少数据时留空。</p>
+<footer>实验模式 · 持续变化可能与人员、门窗或设备位置有关，不能单独确认房间内有人。固定终端或环境变动后需重新采集参考。</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), set=(id,value)=>el(id).textContent=value
+const points=[]
+function draw(id,key,limits){
+ const c=el(id), g=c.getContext('2d'), w=c.clientWidth,h=c.clientHeight,r=window.devicePixelRatio||1
+ c.width=w*r;c.height=h*r;g.scale(r,r)
+ const max=Math.max(limits[0]*1.6,...points.map(p=>p[key]||0))*1.08
+ const y=v=>h-6-(h-16)*v/max, x=t=>w-4-(Date.now()-t)/60000*(w-12)
+ g.strokeStyle='#a6b7bf';g.setLineDash([4,4]);g.fillStyle='#526773'
+ for(const n of limits){g.beginPath();g.moveTo(0,y(n));g.lineTo(w,y(n));g.stroke();g.fillText(n,2,y(n)-4)}
+ g.setLineDash([]);g.lineWidth=2;g.strokeStyle=g.fillStyle=getComputedStyle(c).getPropertyValue('--ink').trim()
+ let last
+ for(const p of points){
+  if(!Number.isFinite(p[key])){last=null;continue}
+  g.beginPath()
+  if(last&&p.t-last.t<2200){g.moveTo(x(last.t),y(last[key]));g.lineTo(x(p.t),y(p[key]));g.stroke()}
+  else{g.arc(x(p.t),y(p[key]),2,0,7);g.fill()}
+  last=p
+ }
+}
+function update(s){
+ const p=s?.profile||{}, m=s?.shadow||{}, w=s?.walking||{}
+ const v=s?.walking_v5
+ el('candidate').hidden=!v
+ if(v){
+  const a=s.walk_sustained
+  set('sustained',a?(({walking:'持续走动提示',pending:'短时提示，等待持续证据',not_walking:'当前无持续走动提示'})[a.state]||'当前数据不足')+'　·　近 12 秒检出 '+a.seconds.toFixed(1)+' 秒，持续提示门槛 10 秒':'')
+  const ok=v.state==='walking'||v.state==='not_walking'
+  set('walk5',!ok?'暂不能判断':v.state==='walking'?'疑似有人走动':'未检出走动')
+  set('refStatus',!ok?'等待有效数据':v.calibrated?'已建立静止参考':'使用第四版')
+  set('features5',v.calibrated?'相对参考 '+v.level_delta_db.toFixed(1)+' dB　·　跨帧 CSI 变化 '+v.lag_change.toFixed(3):
+      ok?'等待稳定的参考区间':'请检查固定手机和采样状态')
+ }
+ const walking=w.state==='walking'
+ set('walk',walking?'疑似有人走动':w.state==='not_walking'?'未检出走动':'暂不能判断走动')
+ el('walk').style.color=walking?'#a54519':'#123c66'
+ set('evidence',w.change!=null?'信号强度跨度 '+w.span_db+' dB　·　CSI 变化 '+w.change.toFixed(3)+'　·　有效帧 '+w.valid:
+      w.reason==='link'?'参考终端或信道不匹配':'等待连续有效数据')
+ set('info',s&&!s.error?new Date().toLocaleTimeString('zh-CN')+'　·　'+s.fps+' 帧/秒　·　RX'+s.last.rx_path+'　·　'+s.last.rssi+' dBm　·　'+s.last.frame_mode:'数据暂不可用')
+ set('dist',p.distance?.toFixed(3)??'—');set('score',m.score?.toFixed(2)??'—')
+ set('shape',({changed:'持续变化',reference:'接近离开时的信道'})[p.state]||'暂不能判断')
+ set('detail',({channel:'信道不匹配',link:'终端或接收链不匹配',stale:'数据已中断',pending:'等待连续确认',warming:'正在积累样本',coverage:'有效样本不足'})[p.reason]||(p.valid?'近 5 秒有效样本 '+p.valid+' 帧':'等待参考或有效数据'))
+ set('motion',({motion:'检测到波动',no_motion:'未检测到明显波动'})[m.state]||'暂不能判断')
+ points.push({t:Date.now(),d:p.distance,m:m.score})
+ while(points.length&&points[0].t<Date.now()-60000)points.shift()
+ draw('trend','d',[.15,.08]);draw('activity','m',[5])
+}
+const fmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'})
+function renderHistory(h){
+ const rows=h.intervals
+ if(!rows.length)return
+ const bar=el('timeline'),list=el('recentLog'),totals={walking:0,not_walking:0,unknown:0},events=[]
+ bar.replaceChildren();list.replaceChildren()
+ for(const r of rows){
+  const ms=r.end_ms-r.start_ms
+  if(ms<=0)continue
+  const part=document.createElement('span')
+  part.style.background=({walking:'#007c77',not_walking:'#d6dee7',unknown:'#db8124'})[r.v5]
+  part.style.flex=ms+' 1 0'
+  part.title=fmt.format(r.start_ms)+' – '+fmt.format(r.end_ms)
+  bar.append(part)
+  totals[r.v5]+=ms
+  if(r.v5==='walking'){
+   const last=events.at(-1)
+   if(last&&last.end===r.start_ms)last.end=r.end_ms
+   else events.push({start:r.start_ms,end:r.end_ms})
+  }
+ }
+ set('from',fmt.format(rows[0].start_ms));set('to',fmt.format(h.end_ms))
+ const secs=ms=>(ms/1000).toFixed(1)+' 秒'
+ set('totals','疑似走动 '+secs(totals.walking)+'　·　未检出 '+secs(totals.not_walking)+'　·　数据不足 '+secs(totals.unknown))
+ for(const e of events.slice(-5).reverse()){
+  const li=document.createElement('li'),duration=document.createElement('span')
+  const open=e.end===h.end_ms&&rows.at(-1).v5==='walking'
+  li.textContent=fmt.format(e.start)+' – '+(open?'进行中':fmt.format(e.end))
+  duration.textContent=secs(e.end-e.start)
+  li.append(duration);list.append(li)
+ }
+ if(!events.length)list.textContent='记录窗口内暂无走动提示'
+ el('history').hidden=false
+}
+async function historyPoll(){
+ try{
+  const res=await fetch('/api/walk-history',{cache:'no-store',signal:AbortSignal.timeout(3000)})
+  if(res.status===404)return
+  if(!res.ok)throw Error()
+  renderHistory(await res.json())
+ }catch{el('history').hidden=true}
+ setTimeout(historyPoll,3000)
+}
+historyPoll()
+async function poll(){
+ try{
+  const res=await fetch('/api/state?since=999999999999',{cache:'no-store',signal:AbortSignal.timeout(3000)})
+  if(!res.ok)throw Error()
+  update(await res.json())
+ }catch{update(null)}
+ finally{setTimeout(poll,1000)}
+}
+poll()
+</script></html>

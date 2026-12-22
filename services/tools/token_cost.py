@@ -14,8 +14,8 @@ import sys
 import time
 from datetime import datetime, timedelta
 
-USAGE = "/data/ai_cpe/tools/usage_stats.py"
-PY = "/data/hermes/venv/bin/python"
+USAGE = "/home/jedyying/work_cpe_board/tools/usage_stats.py"
+PY = "/usr/bin/python3"
 LOCAL_DB = "/data/hermes/.hermes/state.db"
 OUT = "/data/ai_cpe/token_stats.json"
 
@@ -100,6 +100,22 @@ def merge(items):
             "cny": round(tot_cost, 2), "sources_ok": ok}
 
 
+def _usable(db, label, res):
+    """本地库若损坏直接跳过，不在结果里留假数据（板上 state.db 长期 malformed）。"""
+    if not os.path.exists(db):
+        res["errors"].append("%s local %s 不存在" % (label, db))
+        return False
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
+        c.execute("select count(*) from session_model_usage").fetchone()
+        c.close()
+        return True
+    except Exception as e:
+        res["errors"].append("%s local %s 不可用: %s" % (label, db, str(e)[:60]))
+        return False
+
+
 def main():
     today = datetime.now().strftime("%Y-%m-%d")
     start30 = (datetime.now() - timedelta(days=29)).strftime("%Y-%m-%d")
@@ -111,11 +127,14 @@ def main():
     for label, start in (("today", today), ("m30", start30)):
         items = []
         for db in [LOCAL_DB]:
+            if not _usable(db, label, res):
+                continue
             try:
                 items.append(run_local(db, start))
             except Exception as e:
                 res["errors"].append("%s local %s" % (label, str(e)[:80]))
         for db in REMOTE_DBS:
+            # 远端存在性由 SSD 侧判断：这里不能 os.path.exists（那是板上的路径）
             try:
                 items.append(run_remote(db, start))
             except Exception as e:

@@ -1,0 +1,8 @@
+entry_db,quiet_alert_s,walk_alert_s,first_walk_tick,quiet_unknown,walk_unknown,unconfirmed_alert_s
+6,0,43,15,3,10,8
+5,0,43,15,3,10,8
+4,0,43,15,3,10,8
+3,1,43,15,3,10,8
+2,11,44,14,3,10,8
+1,27,45,5,3,10,8
+0,27,45,5,3,10,8

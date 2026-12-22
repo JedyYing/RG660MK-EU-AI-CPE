@@ -81,3 +81,21 @@ class TraceTest(unittest.TestCase):
         self.root.chmod(0o755)
         with self.assertRaises(PermissionError):
             Tap(self.root)
+
+class DurationTest(unittest.TestCase):
+    def test_duration(self):
+        from csi_tap import duration_request, read_duration
+        from unittest.mock import Mock
+        for n in [1, 60, 150, 151, 240, 300, 480, 600]:
+            raw = duration_request(n)
+            if n <= 150:
+                self.assertEqual(raw, bytes([n]))
+            receiver = Mock()
+            receiver.recv.side_effect = [bytes([part]) for part in raw]
+            self.assertEqual(read_duration(receiver), n)
+        for n in (0, -1, 601):
+            with self.assertRaises(ValueError):
+                duration_request(n)
+        receiver.recv.side_effect = [b'\xff', b'\x01', b'']
+        with self.assertRaises(ValueError):
+            read_duration(receiver)

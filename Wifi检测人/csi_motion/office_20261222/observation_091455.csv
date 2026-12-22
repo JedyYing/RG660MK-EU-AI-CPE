@@ -1,0 +1,2 @@
+observed_at,time_basis,occupants,activity,source,recording,file_label,scope,v5_eligible
+2026-12-22T09:14:55+08:00,first_board_check_after_user_report,1,seated_at_desk,user_report,rec_person_walking_20261222.jsonl,person_walking,point_only_no_inferred_interval,no_unverified_peer_mixed_rx

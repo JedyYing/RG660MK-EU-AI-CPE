@@ -5,7 +5,9 @@
 前提：仓库 artifacts/matter-v1.6.0.0-rg660/chip-tool 已放到 CHIP_TOOL（本设备交叉编译版，静态链接），
 且在 config.json 里配置了已配网（commissioned）的 node_id。
 """
-import json, os, re, shutil, subprocess, time
+import tempfile
+import json, os, re, shutil, signal, subprocess, time, fcntl
+CHIP_LOCK = "/var/run/matter-chip-tool.lock"
 
 CHIP_TOOL = os.environ.get("CHIP_TOOL", "/data/ai_cpe/matter/bin/chip-tool")
 KVS_DIR = os.environ.get("CHIP_KVS_DIR", "/data/ai_cpe/matter/kvs")
@@ -28,41 +30,101 @@ class MatterDriver:
 
     # ---------------- 内部 ----------------
     def _chip(self, *args, timeout=None):
-        # 本构件不认 --KVS（放在任何位置都报 "Optional argument does not exist"）：
-        # 改用 chip-tool 默认 KVS 路径（/tmp/chip_kvs），由我们负责持久化（见 _restore/_persist）
-        self._restore()
+        """执行一次 chip-tool；跨进程 flock + 超时杀整个进程组并回收。"""
         cmd = [CHIP_TOOL] + [str(a) for a in args]
+        tmo = float(timeout or self.timeout)
+        out = ""
+        lockf = None
+        stage = "控制锁"
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout or self.timeout, cwd="/data/ai_cpe/matter")
-            return r.returncode, (r.stdout or "") + (r.stderr or "")
-        except subprocess.TimeoutExpired:
-            return 124, "chip-tool 超时（%ss）" % (timeout or self.timeout)
+            lockf = open(CHIP_LOCK, "a+")
+            # 等锁单独计时：排队时间不能吃掉命令本身的超时预算（2026-11-20）
+            lock_wait = max(30.0, tmo)
+            lock_deadline = time.time() + lock_wait
+            while True:
+                try:
+                    fcntl.flock(lockf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() >= lock_deadline:
+                        return 124, "等待跨进程 Matter 控制锁超时（%.0fs）" % lock_wait
+                    time.sleep(0.1)
+            stage = "KVS 恢复"
+            self._restore()
+            stage = "chip-tool 启动"
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, cwd="/data/ai_cpe/matter", start_new_session=True)
+            try:
+                out, _ = proc.communicate(timeout=max(1.0, tmo))
+                rc = proc.returncode if proc.returncode is not None else 124
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    tail, _ = proc.communicate(timeout=3)
+                    out += (tail or "")
+                except Exception:
+                    pass
+                rc = 124
+                _t = time.time()
+                while time.time() - _t < 2.0:
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except OSError:
+                        break
+                    time.sleep(0.1)
+                out += "\nchip-tool 超时（%ss，已杀进程组）" % tmo
+            if rc == 0:
+                stage = "KVS 保存"
+                self._persist()
         except OSError as e:
-            return 127, "chip-tool 不可用: %s" % e
+            rc, out = 127, "Matter %s失败: %s" % (stage, e)
+        finally:
+            if lockf:
+                try:
+                    fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
+                    lockf.close()
+                except OSError:
+                    pass
+        return rc, out or ""
 
-    # ---- 持久化（/tmp 是 tmpfs，重启即丢；旧验收报告里控制器状态就是这样丢的）----
-    # 2026-09-28 实测：fabric 实体在 /tmp/chip_tool_config.ini（+附属 ini），按 KVS_FILES 互搬
+    @staticmethod
+    def _atomic_copy(src, dst):
+        # Never truncate the last good copy, even on ENOSPC or interrupted writes.
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(dst), delete=False) as tmp:
+            name = tmp.name
+            try:
+                with open(src, "rb") as source:
+                    shutil.copyfileobj(source, tmp)
+                tmp.flush()
+                if not tmp.tell():
+                    raise OSError("empty KVS file: " + os.path.basename(src))
+                os.fsync(tmp.fileno())
+                tmp.close()
+                os.replace(name, dst)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+
     def _restore(self):
         for n in KVS_FILES:
             src = os.path.join(KVS_DIR, n)
-            if os.path.exists(src) and os.path.getsize(src) > 0:
-                try:
-                    shutil.copyfile(src, os.path.join("/tmp", n))
-                except OSError:
-                    pass
+            if os.path.exists(src):
+                self._atomic_copy(src, os.path.join("/tmp", n))
+            elif n == "chip_tool_config.ini":
+                raise FileNotFoundError(src)
 
     def _persist(self):
-        try:
-            os.makedirs(KVS_DIR, exist_ok=True)
-        except OSError:
-            pass
         for n in KVS_FILES:
             src = os.path.join("/tmp", n)
-            if os.path.exists(src):
-                try:
-                    shutil.copyfile(src, os.path.join(KVS_DIR, n))
-                except OSError:
-                    pass
+            if os.path.exists(src) or n == "chip_tool_config.ini":
+                self._atomic_copy(src, os.path.join(KVS_DIR, n))
 
     def available(self):
         return os.path.exists(CHIP_TOOL) and bool(self.node_id)
@@ -75,7 +137,6 @@ class MatterDriver:
         if not act:
             raise ValueError("action 必须是 on/off/toggle")
         rc, out = self._chip("onoff", act, self.node_id, self.endpoint)
-        self._persist()
         # 回读校验：个别灯珠物理执行/回读会滞后于命令回执（2026-09-28 实测竞态），
         # 最多 3 次回读直至与预期一致（on/off 类命令）
         want = {"on": "on", "off": "off"}.get(act)

@@ -1,0 +1,11 @@
+segment,date,subject_activity,source,other_people,csi_peer,crossed_cpe_bulb,crossed_cpe_ktouch
+initial,2026-12-19,seated_still,user_confirmed,unknown,matter-bulb,no,no
+walk,2026-12-19,seated_still,user_confirmed,unknown,matter-bulb,no,no
+after,2026-12-19,seated_still,user_confirmed,unknown,matter-bulb,no,no
+confirmed_walk,2026-12-19,walking_full_60s,user_confirmed,unknown,matter-bulb,no,yes
+ktouch_walk_EfpQXc,2026-12-19,walking_prompt,start_signal,unknown,ktouch,unknown,planned
+ktouch_rest,2026-12-19,seated,user_confirmed,unknown,ktouch,unknown,unknown
+ktouch_away_3TfXWU,2026-12-19,outside_office,user_reported_departure,unknown,ktouch,unknown,unknown
+ktouch_return_67I3I4,2026-12-19,seated_after_return,user_reported_seated,unknown,ktouch,unknown,unknown
+seated_v3_162019,2026-12-19,seated,user_reported_seated,unknown,ktouch,unknown,unknown
+seated_v3_162248,2026-12-19,seated,user_reported_seated,unknown,ktouch,unknown,unknown

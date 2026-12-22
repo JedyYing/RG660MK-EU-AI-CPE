@@ -1,0 +1,10 @@
+record,first_tick,last_tick,stream_compared,motion,unknown,single_vote,multi_vote
+empty,1,600,597,0,600,0,0
+empty_stim,1,120,120,0,5,0,0
+empty_stim,121,123,3,0,0,0,0
+empty_stim,124,300,176,0,8,0,0
+person_moving,1,87,87,0,6,10,0
+person_moving,88,180,92,0,56,2,0
+person_walking,1,28,28,0,5,0,0
+person_walking,29,90,62,1,0,5,2
+person_walking,91,180,89,82,2,3,85

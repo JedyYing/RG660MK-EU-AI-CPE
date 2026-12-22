@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 FRAME = 512
 RATE = 16000
 # 唤醒后等待用户讲话的超时（秒），可用 VOICE_WAKE_TIMEOUT 覆盖
-WAKE_TIMEOUT_S = float(os.getenv('VOICE_WAKE_TIMEOUT', '3'))
+WAKE_TIMEOUT_S = float(os.getenv('VOICE_WAKE_TIMEOUT', '5'))
 WAKE = '你好小皮'
 
 
@@ -364,10 +364,13 @@ def _ack_wav():
     # 播报用的 wav 文件名（预先合成在 tts_mem）
     try:
         import fast_tts
-        word = "在"   # 用户要求：每次唤醒都回「在」
-        fp = _os.path.join("/data/ai_cpe/tts_mem", fast_tts._key(word) + ".wav")
-        if _os.path.exists(fp):
-            return fp, word
+        word = "我在"   # 用户定稿：「在」被 Piper 读出拖音，改用「我在」
+        k = fast_tts._key(word) + ".wav"
+        # 优先原速快速应答目录，再查 1.20 倍速目录
+        for d in ("/data/ai_cpe/tts_mem_fast", "/data/ai_cpe/tts_mem"):
+            fp = _os.path.join(d, k)
+            if _os.path.exists(fp):
+                return fp, word
     except Exception:
         pass
     return None, ""
@@ -743,6 +746,13 @@ def time_audio(va, answer, target):
 
 def play_local(va, answer, frame_fn=None, infer=None, on_wake=None):
     """frame_fn/infer/on_wake 给出时，播放期间检测唤醒词并支持打断。"""
+    # ---- 快速路径：片段拼接（动态内容 0ms，不用实时合成）----
+    if _clip is not None and os.environ.get("VOICE_CLIP_FAST", "0") == "1":
+        try:
+            if _clip.speak_dynamic(answer):
+                return "clip_join"
+        except Exception:
+            pass
     prompt = {'已发送开灯指令。': 'on', '已发送关灯指令。': 'off',
               '请说打开灯或关灯。': 'confirm', '暂时查不到天气。': 'err',
               '请再说一遍。': 'repeat'}.get(answer)
@@ -792,6 +802,11 @@ try:
     from barge_in import play_interruptible as _play_int
 except Exception:
     _play_int = None
+
+try:
+    import clip_speak as _clip
+except Exception:
+    _clip = None
 
 
 def _set_state(st, detail=""):
