@@ -6,13 +6,54 @@ main{width:min(740px,94vw);margin:5vh auto}section{background:white;border:1px s
 h1,h2,p{margin:0 0 8px}h1{font-size:26px}h2{font-size:17px}small,footer{color:#516b7e}strong{display:block;font-size:28px;color:#006c63}
 table{border-collapse:collapse;width:100%;text-align:right;font-size:15px}td,th{padding:8px 1px;border-bottom:1px solid #e6edf1}td:first-child,th:first-child{text-align:left}
 #bar{display:flex;height:22px;margin:14px 0 4px;border-radius:5px;overflow:hidden}#bar i{flex:1}#axis{display:flex;justify-content:space-between}
+#events{max-height:320px;overflow:auto;font-variant-numeric:tabular-nums}
+#events th{position:sticky;top:0;background:white;color:#516b7e}
+#events td:first-child,#live{color:#006c63;font-weight:600}
+#events small{display:block;font-weight:400}
+#live:empty,#empty[hidden]{display:none}
 </style><main><small>RG660MK　/　CSI 第六版　·　固定音箱</small><h1>办公室走动检测</h1>
-<section><strong id="state">等待数据</strong><div id="detail"></div><small id="info"></small></section>
+<section><strong id="state">等待数据</strong><div id="live"></div><div id="detail"></div><small id="info"></small></section>
 <section><h2>三条接收链</h2><table><thead><tr><th>链路</th><th>帧/秒</th><th>变化量</th><th>跨度 dB</th><th>触发</th></tr></thead><tbody id="rows"></tbody></table><small>每秒判断一次。至少两条链连续两次触发才提示走动。</small></section>
 <section><h2>最近 600 次判定</h2><div id="bar"></div><small id="axis"></small><p id="counts"></p><small>绿色为疑似走动，灰色为未触发，橙色为数据不足。</small></section>
+<section><h2>疑似走动记录 · 北京时间</h2>
+<small>最近 600 次判定，连续触发合并为一段，最新在前。数据不足时分段。</small>
+<div id="events"><table><thead><tr><th>首次触发</th><th>最后触发</th><th>触发次数</th></tr></thead><tbody id="segments"></tbody></table></div>
+<p id="empty">等待数据</p></section>
 <footer>实验判定，无法判断静坐人员是否在场。终端位置变化、其他移动物体均可能影响结果。</footer></main>
 <script>
 const el=id=>document.getElementById(id),time=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
+function showEvents(h,state){
+ const spans=[]
+ let current=null
+ for(const [t,value] of h){
+  if(value!=='motion'){current=null;continue}
+  if(!current||t-current.last>2||t<=current.last){
+   current={start:t,last:t,count:0}
+   spans.push(current)
+  }
+  current.last=t
+  current.count++
+ }
+ const live=state==='motion'?current:null
+ const clipped=e=>e.start===h[0][0]&&h.length===600
+ el('live').textContent=live?(clipped(live)?'至少从 ':'从 ')+time(live.start)+' 起持续触发':''
+ const rows=document.createDocumentFragment()
+ for(const e of spans.reverse()){
+  const row=document.createElement('tr')
+  const first=row.insertCell()
+  first.textContent=time(e.start)
+  if(clipped(e))first.appendChild(document.createElement('small')).textContent='可能更早'
+  const last=row.insertCell()
+  last.textContent=time(e.last)
+  if(e===live)last.appendChild(document.createElement('small')).textContent='进行中'
+  row.insertCell().textContent=e.count
+  rows.append(row)
+ }
+ el('segments').replaceChildren(rows)
+ el('empty').hidden=spans.length>0
+ el('empty').textContent=h.length?'这段时间未记录到疑似走动':'等待数据'
+ return spans.length
+}
 async function poll(){
  try{
  const res=await fetch('/api/history',{cache:'no-store',signal:AbortSignal.timeout(2500)})
@@ -29,8 +70,9 @@ async function poll(){
  for(const [t,state] of h){const i=document.createElement('i');i.style.background=({motion:'#007c77',quiet:'#d2dee9',unknown:'#e89828'})[state];i.title=time(t);el('bar').append(i)}
  el('axis').replaceChildren()
  if(h.length)for(const x of [h[0],h.at(-1)]){let a=document.createElement('span');a.textContent=time(x[0]);el('axis').append(a)}
- el('counts').textContent='疑似走动 '+h.filter(x=>x[1]==='motion').length+' 次　·　数据不足 '+h.filter(x=>x[1]==='unknown').length+' 次'
- }catch{el('state').textContent='连接中断';el('detail').textContent='正在重新连接';el('info').textContent='';el('rows').replaceChildren()}
+ const n=showEvents(h,s.state)
+ el('counts').textContent='疑似走动 '+n+' 段（'+h.filter(x=>x[1]==='motion').length+' 次触发） · 数据不足 '+h.filter(x=>x[1]==='unknown').length+' 次'
+ }catch{el('state').textContent='连接中断';el('live').textContent='';el('detail').textContent='正在重新连接';el('info').textContent='';el('rows').replaceChildren();el('segments').querySelector('td:nth-child(2) small')?.remove()}
  finally{setTimeout(poll,1000)}
 }
 poll()

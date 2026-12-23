@@ -402,8 +402,15 @@ class Fusion:
                 st["verdict"] = "有人"
                 st["detail"] = "性别待判定"
         elif csi.get("activity"):
-            st["verdict"] = "检测到活动（CSI）"
-            st["detail"] = "摄像头未见人，CSI 探测到运动"
+            # CSI 检测到活动 → 结合摄像头交叉验证（2026-12-23）
+            #   摄像头近期（ACTIVITY_TTL 内）也拍到过人 → 铁证「有人活动」（红）
+            #   摄像头一直没拍到 → 只有无线侧线索 → 「CSI 检测到人体活动」（黄）
+            if fresh_person:
+                st["verdict"] = "有人活动"
+                st["detail"] = "CSI 检测到活动且摄像头近期拍到人（交叉验证）"
+            else:
+                st["verdict"] = "CSI 检测到人体活动"
+                st["detail"] = "CSI 检测到活动，但摄像头未见人（未确认）"
         elif fresh_person:
             st["verdict"] = "近期有人活动"
             st["detail"] = "摄像头近期检测到人"

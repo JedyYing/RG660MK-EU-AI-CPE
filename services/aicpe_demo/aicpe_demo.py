@@ -304,7 +304,7 @@ def set_item(it, status, detail="", metrics=None):
 
 
 CPE_MODEL = "RG660MK-EU"
-CPE_PLATFORM = "MediaTek T930 + Wi-Fi MT7992 · 支持R18, 5GA"
+CPE_PLATFORM = "MediaTek T930 + Wi-Fi MT7992 · 支持R18, 5GA, WiFi 7"
 _CPE_CACHE = {"t": 0.0, "d": {}}
 
 # ===== 信号质量三段阈值（绿 / 黄 / 红），2026-11-18 =====
@@ -1229,7 +1229,13 @@ def face_boxes():
                     if "/data/ai_cpe/tools" not in _sys.path:
                         _sys.path.insert(0, "/data/ai_cpe/tools")
                     import gender_ncnn as _gn
-                    _g, _gs = _gn.infer(FACE_MEDIA, bb)
+                    # 2026-12-23：bbox 贴画面边（脸被切）时不推理性别，避免半张脸误判。
+                    # 当前 w/h 未算（在下方 jpeg_size），先按 bbox 坐标是否触及 0。
+                    _edge = (bb[1] <= 2.0 or bb[0] <= 2.0)
+                    if not _edge:
+                        _g, _gs = _gn.infer(FACE_MEDIA, bb)
+                    else:
+                        _g, _gs = None, 0.0
                     if _g:
                         _confirmed = _gender_confirm(_g, _gs)
                         if _confirmed:
@@ -2456,9 +2462,9 @@ def _run_all_locked(args):
         _fails = sum(i["status"] == "fail" for i in items)
     _sum_mode = {"cpu-local": "无大模型模式", "hermes": "云端大模型", "mt200-local": "端侧大模型"}.get(llm_gateway.get_mode(), llm_gateway.get_mode())
     if _fails:
-        STATE["summary"] = "本轮检查完成（当前模式：%s）：%d项通过、%d项失败、%d项环境未参与（不计失败）；历史不计本轮通过" % (_sum_mode, passed, _fails, _skipped)
+        STATE["summary"] = "本轮检查完成（当前模式：%s）：%d项通过、%d项失败、%d项环境未参与（不计失败）" % (_sum_mode, passed, _fails, _skipped)
     else:
-        STATE["summary"] = "本轮检查完成（当前模式：%s）：%d项通过、%d项环境未参与（不计失败）；历史不计本轮通过" % (_sum_mode, passed, _skipped)
+        STATE["summary"] = "本轮检查完成（当前模式：%s）：%d项通过、%d项环境未参与（不计失败）" % (_sum_mode, passed, _skipped)
     log("=== %s ===" % STATE["summary"])
     write_report(items, passed)
     return passed
@@ -2882,8 +2888,7 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
 #fuseRows .fr{white-space:nowrap}
 #fuseRows .fr .fw{color:#8fd98f;margin-left:4px}
 #fuseRows .fr .fu{color:#e8a020;margin-left:4px}
-#fuseMeta{font-size:10.5px;color:#7c93b0;margin-left:auto;text-align:right}
-.fv-person{color:#34d399}.fv-csi{color:#fbbf24}.fv-none{color:#94a3b8}.fv-unknown{color:#f87171}
+.fv-person{color:#34d399}.fv-csi{color:#fbbf24}.fv-none{color:#94a3b8}.fv-unknown{color:#f87171}.fv-activity{color:#ff4d4f}
 .fvdot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:0 0 auto}
 .fvdot-on{background:#34d399;box-shadow:0 0 7px #34d399}.fvdot-off{background:#475569}
 .fbx{position:absolute;border:2px solid #31d17a;border-radius:8px;box-sizing:border-box;box-shadow:0 0 12px rgba(49,209,122,.6),inset 0 0 12px rgba(49,209,122,.22)}
@@ -2959,8 +2964,6 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
           <span class="fvdot fvdot-off" id="fuseDot"></span>
           <span id="fuseVerdict" class="fv-unknown">CSI 融合 · 连接中</span>
           <span id="fuseDetail"></span>
-          <div id="fuseRows"></div>
-          <span id="fuseMeta"></span>
         </div>
       </div>
     </div>
@@ -2974,8 +2977,10 @@ var jsMode = (typeof fetch !== "undefined");
 // === CSI + 摄像头融合轮询（2026-12-16）===
 function fuseCls(v){
   if(!v) return 'fv-unknown';
+  if(v.indexOf('有人活动')===0) return 'fv-activity';
+  if(v.indexOf('CSI 检测到人体活动')===0) return 'fv-csi';
   if(v.indexOf('有人')===0) return 'fv-person';
-  if(v.indexOf('检测到活动')===0) return 'fv-csi';
+  if(v.indexOf('检测到活动')===0) return 'fv-activity';
   if(v==='无人') return 'fv-none';
   return 'fv-unknown';
 }
@@ -2983,7 +2988,7 @@ function fuseTick(){
   fetch('/fuse', {cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
     var v = document.getElementById('fuseVerdict');
     if(!v) return;
-    v.textContent = d.verdict || '未知';
+    v.textContent = (d.verdict === '无人') ? '' : (d.verdict || '未知');
     v.className = fuseCls(d.verdict);
     var det = document.getElementById('fuseDetail');
     var rows = d.face_rows || [];
@@ -3010,19 +3015,6 @@ function fuseTick(){
                + '<span class="'+cls+'">· ' + esc(who) + '</span></div>';
         }
         box.innerHTML = html;
-      }
-    }
-    var meta = document.getElementById('fuseMeta');
-    if(meta){
-      if(d.csi_error){
-        meta.textContent = d.csi_error==='8097 unreachable'?'融合服务离线':'CSI 连接异常';
-      }else if(d.csi_version===6){
-        var status = {motion:'疑似走动',quiet:'未触发走动',unknown:'数据不足'}[d.csi_state];
-        if(d.csi_reason==='stale') status='数据过期';
-        if(d.csi_reason==='peer_offline') status='终端离线';
-        meta.textContent = 'CSI V6 · '+status+' · '+d.csi_valid+'/3 链有效';
-      }else{
-        meta.textContent = d.csi_score==null?'CSI 等待数据':'CSI '+d.csi_score;
       }
     }
     var dot = document.getElementById('fuseDot');
@@ -3103,13 +3095,16 @@ async function tick(){
     var _st=document.getElementById("speedtest"); if(_st) _st.hidden=!(s.llm && s.llm.mode==="mt200-local");
     var box=document.getElementById("cards"); box.innerHTML="";
     var done=0;
+    if(!(s.items||[]).length){
+      // 2026-12-23: 空状态兜底（模式切换后旧结果被作废 / 首次未跑）
+      box.innerHTML="<div class='card'><h3>尚无本轮结果</h3><div class='d'>点右上「开始演示」跑一轮（约 30-60 秒）</div></div>";
+    }
     (s.items||[]).forEach(function(it){
       if(it.status==="pass"||it.status==="fail"||it.status==="skip"||it.status==="partial") done++;
       var el=document.createElement("div"); el.className="card "+(it.status==="running"?"run":it.status);
       var badge='<span class="badge">'+(ICON[it.status]||"")+" "+(CN[it.status]||it.status)+'</span>';
       var kv=(it.metrics||[]).map(function(kv){return "<div><b>"+esc(kv[0])+"</b>："+esc(kv[1])+"</div>";}).join("");
-      var hist=(s.history||{})[String(it.idx)]||{};
-      var historyHtml=Object.keys(hist).map(function(k){var h=hist[k];return "<details><summary>历史"+(k==='action'?'动作验收':'检查')+" · "+esc(new Date((h.t0||0)*1000).toLocaleString())+"（不计本轮）</summary><div>"+esc(h.detail)+"</div></details>";}).join('');
+      var historyHtml="";  // 2026-12-23：历史记录不显示，只显示当前模式/本轮结果
       el.innerHTML="<h3>"+it.idx+". "+esc(it.name)+"</h3><div class='d'>"+esc(it.desc)+"</div>"+badge+
         "<div class='kv'>"+esc(it.detail||CN[it.status])+"<br>"+kv+"</div>"+historyHtml+
         (it.dur!==null&&it.dur!==undefined?"<div class='small'>耗时 "+esc(it.dur)+"s</div>":"");
@@ -3774,7 +3769,14 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n))
                 if not isinstance(body, dict) or set(body) != {"mode"}:
                     raise ValueError("schema")
+                _prev_mode = llm_gateway.get_mode()
                 new_mode = llm_gateway.set_mode(body["mode"])
+                if new_mode != _prev_mode:
+                    # 2026-12-23: mode changed -> drop stale summary so page never shows old-mode result
+                    with LOCK:
+                        STATE["summary"] = ""
+                        STATE["phase"] = "idle"
+                        STATE["done"] = True
                 log("=== 模式切换 → %s（%s）===" % (llm_gateway.describe()["label"], new_mode))
                 out = llm_gateway.describe()
                 out["switched"] = True
@@ -4044,6 +4046,29 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
         elif p == "/state":
             # 只返回缓存值：探测放后台线程，避免拖慢页面轮询（实测曾 9s+）
             reload_state_if_newer()
+            # 2026-12-23: 模式不一致时丢弃旧 summary（缓存或 state_last 里带的旧结论）
+            try:
+                _cur = llm_gateway.get_mode()
+                _lab = {"cpu-local": "无大模型模式", "hermes": "云端大模型",
+                        "mt200-local": "端侧大模型"}.get(_cur, _cur)
+                with LOCK:
+                    _sm = STATE.get("summary") or ""
+                    if _sm.startswith("本轮检查完成（当前模式：") and ("当前模式：%s" % _lab) not in _sm:
+                        STATE["summary"] = ""
+                    # 2026-12-23: items/log/state 也是旧模式那轮的产物 -> 一并作废，页面只留当前模式
+                    _stale = (not _sm and STATE.get("phase") != "running" and STATE.get("items"))
+                    if _stale:
+                        _it10 = [i for i in STATE.get("items", []) if i.get("idx") == 10]
+                        if _it10:
+                            for _m in (_it10[0].get("metrics") or []):
+                                if isinstance(_m, (list, tuple)) and len(_m) == 2 and _m[0] == "当前模式" and _m[1] != _lab:
+                                    STATE["items"] = []
+                                    STATE["log"] = []
+                                    STATE["report"] = ""
+                                    STATE["stale_items_cleared_at"] = time.time()
+                                    break
+            except Exception:
+                pass
             cpe = _CPE_CACHE.get("d") or {"model": CPE_MODEL, "platform": CPE_PLATFORM}
             with LOCK:
                 out = dict(STATE)
