@@ -26,14 +26,14 @@ services/openwrt 集成matter/matter/matter/
 # ===== 2026-12-17 新增：大文件与产物排除 =====
 
 # 第三方 WiFi SDK（1.5G）及其压缩包（786M）—— 外部提供，不入库
-Wifi检测人/BK7236/
-Wifi检测人/BK7236_master_*.zip
+Wifi检测人体活动/BK7236/
+Wifi检测人体活动/BK7236_master_*.zip
 
 # CSI 实测数据压缩包（与同目录展开的数据目录内容重复）
-Wifi检测人/csi_motion/RG660MK_CSI_*.zip
+Wifi检测人体活动/csi_motion/RG660MK_CSI_*.zip
 
 # 内核模块编译产物（可用 driver/build.py 重新编译）
-Wifi检测人/csi_motion/driver/*.ko
+Wifi检测人体活动/csi_motion/driver/*.ko
 
 # YOLO 模型权重与评测产物（模型文件体积大，评测图可重跑）
 yolo_deploy/v26_eval/*.pt
