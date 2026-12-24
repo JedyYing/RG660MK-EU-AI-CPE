@@ -1131,7 +1131,7 @@ def jpeg_size(path):
 #   - 连续 3 次一致且平均分数 >= 0.75 才显示
 _GENDER_TRACK = {"hist": [], "shown": None}
 _GENDER_NEED = 3
-_GENDER_SCORE_MIN = 0.55
+_GENDER_SCORE_MIN = 0.90
 _GENDER_MAX = 5
 
 
@@ -1221,9 +1221,13 @@ def face_boxes():
                     "similarity": fc.get("similarity"),
                     "score": fc.get("score"),
                 }
-                # 板端本地性别推理（ncnn genderage）：与本帧同源，避免错位
-                # 跨帧稳定确认（连续 3 帧一致 + 平均分 >= 0.75）才显示，
-                # 否则不输出 gender（前端就不显示），避免男女来回跳。
+                # 2026-12-24：性别显示全部关闭（用户决定）。
+                # 原因：ncnn genderage 对同一张脸会翻（实测 female/male 混杂、置信度
+                # 0.8~0.97，换 crop 就翻），且官方流程需关键点对齐，我们只有 bbox 裁剪。
+                # 故 /faces 不再输出 gender 字段，前端自然不显示。要恢复：
+                # 把 cp aicpe_demo.py.bak_nogender_<HHMM> 覆盖回来并重启 8099。
+                out_faces.append(item)
+                continue
                 try:
                     import sys as _sys
                     if "/data/ai_cpe/tools" not in _sys.path:
@@ -1888,8 +1892,26 @@ def check_smart_home(it, no_audio=False):
     _drv = str(_field(st0, "driver") or "?")
     _proxy = bool(_field(st0, "proxy")) or _drv.startswith("board-led")
     if _drv and "matter" not in _drv.lower():
-        _drv += "（Matter 灯未配网 → 自动兜底；配网后填 node_id 即切 Matter）"
+        # 2026-12-24：兜底不再一律归因为「Matter 灯未配网」。
+        # 实测灯与 KVS 都正常，只是 agent 启动时探测失败被钉在兜底驱动上；
+        # 用控制面带出的 driver_reason 区分「探测失败」与「配置未填 node_id」。
+        _r = _field(st0, "driver_reason") or {}
+        if _r:
+            if _r.get("want") == "auto" and _r.get("node_id"):
+                _why = "Matter 探测失败(%s) → 自动兜底；灯未配网不成立" % str(_r.get("matter_probe") or "available()=False")
+            elif not _r.get("node_id") and not _r.get("matter_probe"):
+                _why = "config.json 未填 matter.node_id"
+            else:
+                _why = "Matter 探测未通过 → 自动兜底"
+        else:
+            _why = "Matter 探测未通过/配置未填 node_id → 自动兜底（原因未知）"
+        _drv += "（%s）" % _why
     ms.append(("执行器驱动", _drv))
+    _dr = _field(st0, "driver_reason")
+    if _dr:
+        ms.append(("驱动选择", "selected=%s · fallback=%s · want=%s · node_id=%s · matter_probe=%s" % (
+            _dr.get("selected"), _dr.get("fallback"), _dr.get("want"),
+            _dr.get("node_id"), _dr.get("matter_probe"))))
     ms.append(("指令前状态", "未知" if sw0 is None else ("开" if sw0 else "关")))
     if not ok0:
         _err = str(st0.get("error_detail") or st0.get("_raw") or "")
@@ -2068,7 +2090,8 @@ def check_smart_home(it, no_audio=False):
     _restore_ok = (_pw(st_f) == ("on" if sw0 else "off"))
     if seq_ok and _restore_ok and (_proxy or physical_final == physical0):
         if _proxy:
-            ms.append(("真实灯具", "未控制：Matter 灯未配网；Moes 灯泡需涂鸦云凭据或 Matter 配网窗口"))
+            ms.append((("真实灯具", "未控制：Matter 探测失败被兜底为板载LED（非灯未配网）" if (_field(st0, "driver_reason") or {}).get("node_id")
+                        else "未控制：config.json 未填 matter.node_id，退回板载LED 代理")))
             set_item(it, "fail", "仅板载LED演示代理（proxy=true），未控制真实灯具 → 智能家居控制未实现", ms)
         else:
             set_item(it, "pass", "真实执行器（%s）单轮开关回读通过" % _drv, ms)
@@ -3056,9 +3079,7 @@ async function loadFaces(){
       if(nm==="self"){ nm="本人"; }
       else if(nm==="unknown"||nm===""){ nm="未录入人脸"; cls=" unk"; }
       var pc=(f.matched&&f.similarity!=null)?(" "+(f.similarity*100).toFixed(0)+"%"):"";
-      var gx="";
-      if(f.gender==="male") gx=" \u00b7 \u7537";
-      else if(f.gender==="female") gx=" \u00b7 \u5973";
+      var gx="";  // 2026-12-24 性别显示已关闭
       html+="<div class='fbx"+cls+"' style='left:"+x.toFixed(2)+"%;top:"+y.toFixed(2)+"%;width:"+w.toFixed(2)+"%;height:"+h.toFixed(2)+"%'><span class='flb'>"+esc(nm)+gx+pc+"</span></div>";
     });
     ov.innerHTML=html;

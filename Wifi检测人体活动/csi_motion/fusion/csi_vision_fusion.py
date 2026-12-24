@@ -329,20 +329,19 @@ class Fusion:
                 self.face_fail_streak = 0
                 if st["person"]:
                     self.last_person_at = time.time()
-                    gender, src = self.ask_gender(force=getattr(self, "force_gender_next", False))
-                    st["gender"] = gender
-                    st["gender_source"] = src
-                    # 多脸明细：每张脸一行「性别N · 姓名|未录入」
+                    # 2026-12-24：性别显示全部关闭（用户决定）—— 不再调 VLM 判性别。
+                    # 多脸明细改为「人脸N · 姓名|未录入」（无性别）。
+                    st["gender"] = None
+                    st["gender_source"] = None
                     face_list = face.get("list") or []
                     rows = []
                     for item in face_list[:5]:          # 最多显示 5 行
-                        fg = gender or "性别待判定"
                         if item.get("matched") and item.get("subject_id"):
                             who = item["subject_id"]
                         else:
                             who = "未录入"
                         rows.append({
-                            "label": "%s%d" % (fg, item.get("idx") or len(rows) + 1),
+                            "label": "人脸%d" % (item.get("idx") or len(rows) + 1),
                             "who": who,
                             "matched": bool(item.get("matched")),
                         })
@@ -395,12 +394,8 @@ class Fusion:
 
         # 4) 判定（保守口径）
         if st["person"]:
-            if st["gender"] in ("男性", "女性"):
-                st["verdict"] = "有人"
-                st["detail"] = st["gender"]
-            else:
-                st["verdict"] = "有人"
-                st["detail"] = "性别待判定"
+            st["verdict"] = "有人"
+            st["detail"] = "摄像头检测到人脸"
         elif csi.get("activity"):
             # CSI 检测到活动 → 结合摄像头交叉验证（2026-12-23）
             #   摄像头近期（ACTIVITY_TTL 内）也拍到过人 → 铁证「有人活动」（红）
@@ -502,7 +497,6 @@ body{background:#0b1220;color:#e8eef7;font-family:"PingFang SC","Microsoft YaHei
   </div>
   <div class="meta">
     <div>人脸 <b id="faces">-</b> 张</div>
-    <div>性别 <b id="gender">-</b></div>
     <div>CSI 状态 <b id="csis">-</b></div>
     <div>CSI 活动 <b id="csi">-</b></div>
   </div>
@@ -527,7 +521,6 @@ function tick(){
     v.className='verdict '+cls(d.verdict||'');
     document.getElementById('detail').textContent=d.detail||'';
     document.getElementById('faces').textContent=(d.faces===null||d.faces===undefined)?'-':d.faces;
-    document.getElementById('gender').textContent=d.gender||'—';
     document.getElementById('csis').textContent=d.csi_version===6?'V6 '+d.csi_state:(d.csi_score===null||d.csi_score===undefined)?'-':d.csi_score;
     document.getElementById('csi').textContent=d.activity?'是':'否';
     var dot=document.getElementById('dot');
