@@ -18,6 +18,8 @@ from contextlib import contextmanager
 ROOT = Path(__file__).resolve().parent
 FRAME = 512
 RATE = 16000
+# 唤醒后等待用户讲话的超时（秒），可用 VOICE_WAKE_TIMEOUT 覆盖
+WAKE_TIMEOUT_S = float(os.getenv('VOICE_WAKE_TIMEOUT', '5'))
 WAKE = '你好小皮'
 
 
@@ -94,12 +96,20 @@ def read_pcm(p, frames, stopped, muted):
             if zeros >= RATE:
                 raise IOError('digital mute')
             if not muted.is_set():
-                frames.put_nowait((end, bytes(buf)))
+                try:
+                    frames.put_nowait((end, bytes(buf)))
+                except queue.Full:
+                    # 播放/合成长文本时消费者跟不上：丢最旧帧，保住采集线程
+                    try:
+                        frames.get_nowait()
+                        frames.put_nowait((end, bytes(buf)))
+                    except (queue.Empty, queue.Full):
+                        pass
             buf.clear()
             if time.monotonic() - last >= 5:
                 Path('/tmp/voice_hb').write_text(str(int(time.time())))
                 last = time.monotonic()
-    except (OSError, EOFError, queue.Full) as exc:
+    except (OSError, EOFError) as exc:
         stopped.error = type(exc).__name__ + ':' + str(exc)[:60]
         stopped.set()
 
@@ -111,7 +121,7 @@ def capture(device):
     if gain and 'CARD=WEBCAM,' in device and 0 <= int(gain) <= 16:
         subprocess.run(['amixer', '-c', 'WEBCAM', 'sset', 'Mic', gain],
                        check=True, timeout=3, stdout=subprocess.DEVNULL)
-    frames = queue.Queue(96)
+    frames = queue.Queue(300)
     muted = threading.Event()
     stopped = threading.Event()
     stopped.error = 'capture stopped'
@@ -186,7 +196,7 @@ def listen(next_frame, infer, log, follow=None):
     if not isinstance(next_frame, AudioFrames):
         next_frame = AudioFrames(next_frame)
     # KWS stays active while a short, local follow-up is possible.
-    remaining = 8 * RATE // FRAME if follow else 0
+    remaining = int(WAKE_TIMEOUT_S * RATE) // FRAME if follow else 0
     # Supplement Silero only in the bounded, local follow-up window.
     levels = collections.deque(maxlen=48)
     loud = collections.deque(maxlen=6)
@@ -195,6 +205,11 @@ def listen(next_frame, infer, log, follow=None):
     segment = []
     infer(b'R')
     ring = collections.deque(maxlen=2 * RATE // FRAME)
+    # 漏检取证：滚动保留最近 8 秒 PCM，响亮但未唤醒时落盘
+    _miss_ring = collections.deque(maxlen=12 * RATE // FRAME)
+    _miss_last = [0.0]
+    _miss_loud = [0]
+    _miss_quiet = [0]
     previous = None
     peak = rms = 0
     resync = getattr(next_frame, 'resync', False)
@@ -213,11 +228,31 @@ def listen(next_frame, infer, log, follow=None):
             log('progress', end=end, peak=peak, rms_max=rms)
             peak = rms = 0
         ring.append(pcm)
+        _miss_ring.append(pcm)
+        if level >= 1200:
+            _miss_loud[0] += 1
+            _miss_quiet[0] = 0
+        else:
+            _miss_quiet[0] += 1
         if infer(b'K' + pcm) == b'K':
+            _miss_loud[0] = 0
             log('hit', end=end)
             if follow:
                 infer(b'R')  # Replay the prefix with a clean VAD.
             return end, list(ring)
+        if (_miss_loud[0] >= 25 and _miss_quiet[0] >= 25
+                and time.monotonic() - _miss_last[0] >= 2.0):
+            _miss_last[0] = time.monotonic()
+            _miss_loud[0] = 0
+            _miss_quiet[0] = 0
+            try:
+                _mp = '/tmp/wake_miss_%d.wav' % int(time.time())
+                with wave.open(_mp, 'wb') as _w:
+                    _w.setnchannels(1); _w.setsampwidth(2); _w.setframerate(RATE)
+                    _w.writeframes(b''.join(_miss_ring))
+                log('miss_audio', path=_mp)
+            except Exception:
+                pass
         if not remaining and not segment:
             continue
         remaining = max(0, remaining - 1)
@@ -270,7 +305,7 @@ def commands(hit, prefix, next_frame, infer, log, acknowledge=None):
     if not isinstance(next_frame, AudioFrames):
         next_frame = AudioFrames(next_frame)
     end = hit - len(prefix) * FRAME
-    deadline = hit + 8 * RATE
+    deadline = hit + int(WAKE_TIMEOUT_S * RATE)
     ack_done = False        # 本次唤醒是否已应答过（防死循环）
     pre = collections.deque(maxlen=8 + CONTEXT)
     segment = []
@@ -283,7 +318,7 @@ def commands(hit, prefix, next_frame, infer, log, acknowledge=None):
             pos, pcm = next_frame()
             if end is None:
                 # The mic was deliberately gated during the spoken prompt.
-                deadline = pos - FRAME + 8 * RATE
+                deadline = pos - FRAME + int(WAKE_TIMEOUT_S * RATE)
             elif pos != end + FRAME:
                 log("resync", gap=pos - end - FRAME)
             end = pos
@@ -303,7 +338,7 @@ def commands(hit, prefix, next_frame, infer, log, acknowledge=None):
                 _last_ack["t"] = now
             ack_done = True
             infer(b'R')
-            deadline = end + 8 * RATE
+            deadline = end + int(WAKE_TIMEOUT_S * RATE)
             segment = []
             pre.clear()
             continue
@@ -354,10 +389,13 @@ def _ack_wav():
     # 播报用的 wav 文件名（预先合成在 tts_mem）
     try:
         import fast_tts
-        word = "在"   # 用户要求：每次唤醒都回「在」
-        fp = _os.path.join("/data/ai_cpe/tts_mem", fast_tts._key(word) + ".wav")
-        if _os.path.exists(fp):
-            return fp, word
+        word = "我在"   # 用户定稿：「在」被 Piper 读出拖音，改用「我在」
+        k = fast_tts._key(word) + ".wav"
+        # 优先原速快速应答目录，再查 1.20 倍速目录
+        for d in ("/data/ai_cpe/tts_mem_fast", "/data/ai_cpe/tts_mem"):
+            fp = _os.path.join(d, k)
+            if _os.path.exists(fp):
+                return fp, word
     except Exception:
         pass
     return None, ""
@@ -733,6 +771,13 @@ def time_audio(va, answer, target):
 
 def play_local(va, answer, frame_fn=None, infer=None, on_wake=None):
     """frame_fn/infer/on_wake 给出时，播放期间检测唤醒词并支持打断。"""
+    # ---- 快速路径：片段拼接（动态内容 0ms，不用实时合成）----
+    if _clip is not None and os.environ.get("VOICE_CLIP_FAST", "0") == "1":
+        try:
+            if _clip.speak_dynamic(answer):
+                return "clip_join"
+        except Exception:
+            pass
     prompt = {'已发送开灯指令。': 'on', '已发送关灯指令。': 'off',
               '请说打开灯或关灯。': 'confirm', '暂时查不到天气。': 'err',
               '请再说一遍。': 'repeat'}.get(answer)
@@ -783,6 +828,11 @@ try:
 except Exception:
     _play_int = None
 
+try:
+    import clip_speak as _clip
+except Exception:
+    _clip = None
+
 
 def _set_state(st, detail=""):
     if _vs:
@@ -832,16 +882,20 @@ def run(va):
                 follow = None
                 while True:
                     log('followup' if follow else 'idle')
-                    _set_state("sleep" if not follow else "listening",
-                               "等待唤醒词" if not follow else "等待追问")
+                    _set_state("sleep", "等待唤醒词" if not follow else "等待追问")
+                    # 追问窗口也显示待唤醒
                     def receive():
                         return initial.popleft() if initial else get()
                     frames = AudioFrames(receive)
                     _frames_holder["f"] = frames
+                    _was_follow = follow
                     hit, prefix = listen(frames, infer, log, follow)
+                    follow = None          # 无论结果如何都清空追问态
+                    if hit is None and prefix is None:
+                        # 超时/静默退出：回到待唤醒
+                        _set_state("sleep", "静默超时，回到待唤醒")
                     if hit is not None:
-                        _set_state("awake", "检测到唤醒词")
-                        _set_state("listening", "等待用户讲话")
+                        _set_state("asr", "已唤醒，识别中")
                     follow = None
                     text = ''
                     if hit is None:
@@ -911,7 +965,7 @@ def run(va):
                                     """播放中被唤醒：停播 + 立刻应答「在」+ 回到待唤醒。"""
                                     _barged["v"] = True
                                     log('barge_in')
-                                    _set_state("awake", "播放中被唤醒")
+                                    _set_state("asr", "播放中被打断，识别中")
                                     infer(b'R')
                                     # 立刻播「在」，让用户知道打断了
                                     try:
