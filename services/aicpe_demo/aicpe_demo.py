@@ -837,6 +837,19 @@ def check_voice(it, no_audio=False):
         set_item(it, "skip", _es, [("说明", "按当前现场条件标记为预期暂停")])
         return
     va_alive = proc_alive("voice_assistant")
+    # 2026-12-25：历史上「voice_assistant 进程在」但采集(arecord)已死 → 唤醒仍失败。
+    # 当日巡检漏报过：故加严：必须 arecord 采集进程在，且 voice.jsonl 最近 5 分钟有记录。
+    _arec = proc_alive("[a]record")
+    _vlog_fresh = False
+    try:
+        import os as _os, time as _ot
+        _vl = "/data/ai_cpe/logs/voice.jsonl"
+        if _os.path.exists(_vl) and (_ot.time() - _os.path.getmtime(_vl)) < 300:
+            _vlog_fresh = True
+    except Exception:
+        pass
+    ms.append(("采集进程 arecord", "在" if _arec else "不在（采集不可用）"))
+    ms.append(("voice.jsonl 5 分钟内有记录", "是" if _vlog_fresh else "否（语音链可能僵死）"))
     asr_up = port_listening(6006); healed = False
     if not asr_up:
         sh("%s start" % SHERPA_INIT, t=40)
@@ -932,7 +945,7 @@ def check_voice(it, no_audio=False):
             log("  TTS 播报失败，重试 %d/2（%s）" % (_try + 1, tts_err(o)))
             time.sleep(2)
         ms.append(("TTS 播报（本地 VITS）", "已播报" if tts_ok else "失败: %s" % tts_err(o)))
-    ok = va_alive and asr_up and bool(asr_text) and bool(model_reply) and bool(reply) and (tts_ok is not False) and (tts_syn is not False)
+    ok = va_alive and _arec and _vlog_fresh and asr_up and bool(asr_text) and bool(model_reply) and bool(reply) and (tts_ok is not False) and (tts_syn is not False)
     _env_down = ("本地模型不可用" in (model_error or "")) or ("连接超时" in (model_error or "")) \
         or ("本地模型HTTP错误：503" in (model_error or "")) or ("本地模型HTTP错误：429" in (model_error or ""))
     if (not ok) and _env_down and va_alive and asr_up and asr_text:
