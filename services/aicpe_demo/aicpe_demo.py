@@ -1684,7 +1684,8 @@ def check_wifi_sensing(it):
     ms.append(("CSI 采样版本", "v%s · 状态 %s · 有效采样 %s 条" % (
         st.get("csi_version"), st.get("csi_state"), st.get("csi_valid"))))
     ms.append(("人体判定", "CSI %s · 摄像头 %s · 融合结论「%s」" % (
-        ("检测到人体活动" if st.get("csi_present") else "当前静止"),
+        ("检测到人体活动" if st.get("csi_present") else
+         ("当前静止" if st.get("csi_present") is False else "CSI 采样不足（本秒覆盖 < 2 链）")),
         ("有人" if st.get("person") else "无人"), st.get("verdict") or "—")))
     if st.get("csi_score") is not None:
         ms.append(("CSI 分数", "%s" % st.get("csi_score")))

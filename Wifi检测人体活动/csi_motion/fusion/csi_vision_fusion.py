@@ -62,6 +62,8 @@ class BackoffWait(RuntimeError):
     """退避期内主动跳过，不应叠加失败计数。"""
 # 摄像头无脸后，多久内仍认为"活动"有效
 ACTIVITY_TTL = 20
+# CSI v6 短保持窗口（秒）：本次 unknown 但链路正常时，沿用上次有效状态的最大时长
+CSI_HOLD_TTL = 10
 
 os.makedirs(SNAP_DIR, exist_ok=True)
 
@@ -95,6 +97,12 @@ class Fusion:
         self.last_gender = None
         self.last_gender_at = 0.0
         self.last_person_at = 0.0
+        # 2026-12-29：CSI v6 每秒结算时偶发 coverage 不足（valid<2）→ state=unknown 1 秒。
+        # 链路正常、只是这一秒采样窗没凑够时，沿用上一次有效状态（默认最多保持 10 秒），
+        # 避免看板把 1 秒抖动报成「CSI 数据不足」。超过保持期才落回「未知」，且文案标明原因。
+        self.last_csi_present = None
+        self.last_csi_state = None
+        self.last_csi_ok_at = 0.0
 
     def reset(self):
         self.state = {
@@ -110,6 +118,7 @@ class Fusion:
             "csi_score": None,
             "csi_present": None,
             "csi_error": None,
+            "csi_hold": False,        # True = 本次 unknown 但沿用上次有效状态（短保持）
             "verdict": "未知",        # 有人 / 检测到活动（CSI） / 无人 / 未知
             "detail": "",
             "snap_ts": 0,
@@ -383,11 +392,36 @@ class Fusion:
 
         # 3) CSI
         csi = self.read_csi()
+        raw_state = csi.get("state")
+        raw_reason = csi.get("reason")
         st["csi_score"] = csi.get("score")
         st["csi_present"] = csi.get("present")
         st["csi_error"] = csi.get("error")
         for key in ("version", "state", "valid", "votes", "reason", "ts"):
             st["csi_" + key] = csi.get(key)
+        # 2026-12-29：CSI v6 每秒结算偶尔 valid<2（coverage）→ unknown 1 秒，链路其实正常。
+        # 「短保持」：本次 unknown 且无连接错误、距上次有效状态 <= CSI_HOLD_TTL 时，
+        # 沿用上次 present / state，避免把 1 秒采样抖动误报成「CSI 数据不足」。
+        if csi.get("present") is None and not csi.get("error"):
+            hold_age = time.time() - self.last_csi_ok_at
+            if self.last_csi_present is not None and hold_age <= CSI_HOLD_TTL:
+                st["csi_present"] = self.last_csi_present
+                st["csi_state"] = self.last_csi_state or raw_state
+                st["csi_hold"] = True
+                st["csi_reason"] = "hold(%.0fs):%s" % (hold_age, raw_reason or raw_state)
+                csi = dict(csi, present=self.last_csi_present,
+                           activity=bool(self.last_csi_present),
+                           state=self.last_csi_state or raw_state)
+            else:
+                st["csi_hold"] = False
+                if self.last_csi_present is None:
+                    st["csi_reason"] = raw_reason or "coverage"
+                else:
+                    st["csi_reason"] = "hold_exceeded:%s" % (raw_reason or raw_state)
+        elif csi.get("present") is not None and not csi.get("error"):
+            self.last_csi_present = csi.get("present")
+            self.last_csi_state = raw_state
+            self.last_csi_ok_at = time.time()
         # 摄像头刚看到人时，即使 CSI 未触发也算有活动（保持显示连续）
         fresh_person = (time.time() - self.last_person_at) < ACTIVITY_TTL
         st["activity"] = bool(csi.get("activity")) or fresh_person
@@ -411,7 +445,14 @@ class Fusion:
             st["detail"] = "摄像头近期检测到人"
         elif csi.get("present") is None:
             st["verdict"] = "未知"
-            st["detail"] = "CSI 连接异常" if csi.get("error") else "CSI 数据不足"
+            if csi.get("error"):
+                st["detail"] = "CSI 连接异常"
+            else:
+                # 2026-12-29：不再笼统写「数据不足」——区分 coverage（这一秒链路覆盖不够）
+                # 与持续失联（hold 超期），方便定位是抖动还是真故障。
+                st["detail"] = ("CSI 采样不足（超出 %.0fs 保持）" % CSI_HOLD_TTL
+                                if str(st.get("csi_reason") or "").startswith("hold_exceeded")
+                                else "CSI 采样不足（本秒覆盖 < 2 链）")
         elif st["phase"] == "ok":
             st["verdict"] = "无人"
             st["detail"] = ""
