@@ -424,6 +424,8 @@ class Fusion:
             self.last_csi_present = csi.get("present")
             self.last_csi_state = raw_state
             self.last_csi_ok_at = time.time()
+            st["csi_hold"] = False
+            st["csi_reason"] = raw_reason
         # 摄像头刚看到人时，即使 CSI 未触发也算有活动（保持显示连续）
         fresh_person = (time.time() - self.last_person_at) < ACTIVITY_TTL
         st["activity"] = bool(csi.get("activity")) or fresh_person
