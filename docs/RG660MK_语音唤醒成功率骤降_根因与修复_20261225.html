@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>RG660MK 语音唤醒成功率骤降 根因分析与修复 · 20261225</title>
+<style>
+@page { size: A4; margin: 12mm 11mm 10mm 11mm; }
+body { font-family: "Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif; color: #1a1a1a; font-size: 8.6pt; line-height: 1.42; }
+h1 { font-size: 15pt; color: #1F4E79; margin: 0 0 2px 0; }
+h2 { font-size: 11pt; color: #1F4E79; border-bottom: 1.5px solid #1F4E79; padding-bottom: 2px; margin: 14px 0 6px; }
+h3 { font-size: 10pt; color: #1a3c5a; margin: 9px 0 3px; }
+.sub { font-size: 8.4pt; color: #555; }
+table { border-collapse: collapse; width: 100%; font-size: 8.4pt; margin: 5px 0; }
+th { background: #1F4E79; color: #fff; padding: 4px 5px; text-align: left; }
+td { border: 1px solid #c9d4de; padding: 3px 5px; vertical-align: top; }
+tr:nth-child(even) td { background: #f4f8fc; }
+code { background: #eef2f6; padding: 0 3px; border-radius: 2px; font-size: 8.2pt; }
+pre { background: #f6f8fa; border-left: 3px solid #1F4E79; padding: 5px 7px; font-size: 7.9pt; line-height: 1.35; overflow-x: auto; margin: 4px 0; }
+.tag { padding: 1px 5px; border-radius: 8px; font-size: 7.5pt; font-weight: bold; }
+.bad  { background: #FCE4E4; color: #ad1d1d; }
+.good { background: #E2EFDA; color: #1e6b34; }
+.warn { background: #FFF2CC; color: #8a6100; }
+ul,ol { margin: 3px 0 3px 18px; padding: 0; }
+li { margin: 1.5px 0; }
+.highlight { background: #FFF4D6; border-left: 4px solid #E0A800; padding: 5px 7px; margin: 6px 0; }
+.footer { font-size: 7.5pt; color: #888; margin-top: 12px; border-top: 1px solid #ccc; padding-top: 4px; }
+</style>
+</head>
+<body>
+
+<h1>RG660MK 语音唤醒成功率骤降 · 根因分析与修复</h1>
+<p class="sub">2026-12-25 ｜ RG660MK AI CPE（MT7988）｜ 报告对象：应金栋 ｜ 数据来源：板端实测日志、watchdog 日志、现场操作记录</p>
+
+<div class="highlight">
+<b>一句话结论：</b>不是模组挂、不是大模型、也不是我上午的模型部署 —— 是 <b>语音进程 voice_assistant 在 01:54 被打死后再也没被拉起来</b>；
+真凶是一条隐藏的拉锯链：<b>语音 01:20–01:51 连续 stream_fault（capture timeout / inference）→ 01:54 最后重启后进程消失 →
+看门狗每分钟「重启」但从没成功（BusyBox 的 <code>start-stop-daemon -x</code> 对 <b>shell 脚本</b>无效）→ 卡死 11 小时</b>。
+用户喊的「你好小皮」全部落空 = 成功率 ≈0（<50% 的实际观感来自少数时段进程短暂活着）。
+</div>
+
+<h2>一、现象与时间线（全部为板端日志原文时间）</h2>
+<table>
+<tr><th>时间</th><th>事件</th><th>证据</th></tr>
+<tr><td>12-25 <b>01:20:12</b></td><td>stream_fault <b>OSError:capture timeout</b></td><td>voice.jsonl</td></tr>
+<tr><td>01:20:44</td><td>stream_fault <b>inference</b></td><td>voice.jsonl</td></tr>
+<tr><td>01:20:58</td><td>stream_recovered</td><td>voice.jsonl</td></tr>
+<tr><td>01:21:30 → 01:21:42</td><td>capture timeout → recovered</td><td>voice.jsonl</td></tr>
+<tr><td>01:25:15</td><td>capture timeout</td><td>voice.jsonl</td></tr>
+<tr><td>01:26:59 / 01:31:13 / 01:35:55 / 01:51:10</td><td>inference ×4 连续失败</td><td>voice.jsonl</td></tr>
+<tr><td><b>01:54:34</b></td><td>最后一次 stream_config（重启成功）</td><td>voice.jsonl（此后无任何记录）</td></tr>
+<tr><td>01:54 → 13:12</td><td><b>约 11 小时</b>：语音进程不在，看门狗每分钟重启失败</td><td>voice_watchdog.log 全是 voice=none arecord=none</td></tr>
+<tr><td>13:11:38</td><td>本人查：语音进程全无、voice.log 0 字节</td><td>ps / ls</td></tr>
+<tr><td>13:12</td><td>手动跑 <code>python voice_assistant.py</code> → 成功（PID 4355）</td><td>ps</td></tr>
+<tr><td>13:21:10</td><td>看门狗：<b>voice=4348 在、arecord=none</b> → 杀掉重启</td><td>voice_watchdog.log</td></tr>
+<tr><td>13:30</td><td>手动 <code>sh voice_run.sh</code> → 成功（PID 19778，stream_config 13:30:49）</td><td>voice.jsonl</td></tr>
+<tr><td>13:31–13:33</td><td>板子 load 49→38→23（52 峰值）；<b>MemAvailable 一度仅 47 MB</b>；<b>logd -S 500 占 232 MB R 状态</b></td><td>free / top / ps</td></tr>
+</table>
+
+<h2>二、根因（三层，逐条有证据）</h2>
+
+<h3>根因 O：触发点 —— 01:20–01:51 连续 stream_fault（采集超时 + 推理失败）</h3>
+<ul>
+<li>01:20–01:51 共 <b>6 次 <code>stream_fault</code></b>（capture timeout 2 次、inference 4 次）→ 语音进程在这段反复自愈。</li>
+<li>最后一次 <b>01:54:34 float stream_config 重启成功</b>，之后<b>再无任何 voice.jsonl 记录</b> → 说明进程在之后某刻消失（日志空、ps 无）。</li>
+<li>举证：<b>冻结点不在 01:54 之前的自愈，而是 01:54 之后「消失且没人拉起」</b>。</li>
+</ul>
+
+<h3>根因 A（主因）：看门狗的启动方式<b>从根本上就是坏的</b> —— 11 小时重启全部失败</h3>
+<p>voice_watchdog.sh（cron 每分钟）原文是：</p>
+<pre>start-stop-daemon -S -b -m -p /var/run/voice_assistant.pid \
+    -x /data/ai_cpe/voice_run.sh \
+    &gt;&gt; /data/ai_cpe/logs/voice.log 2&gt;&amp;1</pre>
+<p><b>问题</b>：BusyBox 的 <code>start-stop-daemon -x</code> 要求 <code>-x</code> 是 <b>ELF 可执行文件</b>；而 <code>voice_run.sh</code> 是 <code>#!/bin/sh</code> 脚本 → <b>匹配不上、启动失败、还没任何报错</b>（voice.log 一直 0 字节）。</p>
+<table>
+<tr><th>证据</th><th>结果</th></tr>
+<tr><td>voice.log 大小</td><td><b>0 字节</b>（01:52 建文件后从未写入）→ voice_run.sh 从未真正执行过</td></tr>
+<tr><td>watchdog 日志</td><td>13:01–13:30 每分钟一行 <code>voice=none arecord=none</code> —— 每次都失败</td></tr>
+<tr><td><b>对照</b>：13:30 手动 <code>sh voice_run.sh</code></td><td><b>成功起（PID 19778 + stream_config）</b> → 说明脚本没毛病，坏的是 start-stop-daemon 那条命令</td></tr>
+</table>
+
+<h3>根因 B（放大器）：看门狗判定逻辑把这变成死循环</h3>
+<ul>
+<li>看门狗以 <code>arecord</code> 是否存在为准：<code>ar=$(pgrep -f '[a]record ')</code>，<b>缺了或僵尸就判异常</b> → <code>kill -9</code> 语音 + 重来。</li>
+<li>13:21:10 的日志：<b>voice=4348 在，arecord=none</b> → 语音活着但采集子进程没了 → 被杀。</li>
+<li>而「重启」这一步又走那条坏命令（根因 A）→ <b>杀得掉、起不来</b> → 陷入死循环。</li>
+</ul>
+
+<h3>根因 C（环境）：板子资源被压到极限，放大了上述失效</h3>
+<table>
+<tr><th>实测</th><th>数值</th><th>说明</th></tr>
+<tr><td>load average</td><td><b>49–52</b>（8 核）</td><td>正常应 ≤8 → 超高</td></tr>
+<tr><td>MemAvailable</td><td><b>47 MB</b>（一度）</td><td>总 1.49 GB，used 940 MB</td></tr>
+<tr><td><b>logd -S 500</b></td><td><b>232 MB（R 状态）</b></td><td>日志守护占 15% 内存且还在狂转 → 后来重启（新 PID 4196，944 KB）</td></tr>
+<tr><td>thermal_core</td><td>21.6% CPU</td><td>正常（温度 53.9/44.9/36.9℃，不偏高）</td></tr>
+<tr><td>SSH / HTTP</td><td>时通时断（banner timeout / 无响应）</td><td>CPU/内存压力下用户态被压满</td></tr>
+</table>
+
+<h2>三、为什么「不到 50%」</h2>
+<ul>
+<li><b>01:54 → 13:12（11 小时）</b>：语音进程完全不在 → 这期间喊「你好小皮」<b>100% 无响应</b>（不是成功率低，是压根没检测）。</li>
+<li>13:12 手动拉起后短暂可用；13:21 又被看门狗杀（arecord=none）→ 又断。</li>
+<li>加上 01:20–01:51 那段 <b>capture timeout/inference 失败</b> → 即使进程在，也会偶尔漏。</li>
+<li>所以体感就是「昨天测 90%+，今天几乎不响应」。</li>
+</ul>
+
+<h2>四、已做的修复（已上线，有备份）</h2>
+<table>
+<tr><th>项</th><th>改动</th><th>状态</th></tr>
+<tr><td>voice_watchdog.sh 启动方式</td><td><code>start-stop-daemon -S -b -m -p ... -x voice_run.sh</code> → <code>nohup /bin/sh /data/ai_cpe/voice_run.sh &amp;&gt;&gt; voice.log &amp; echo $! &gt; PF</code></td><td><span class="tag good">✅ 已改</span>（备份 .bak_20261225_1330）</td></tr>
+<tr><td>pid 文件过时</td><td>启动前校验 <code>/proc/$OP</code> 存在；不在则删 pid 文件（防 start-stop-daemon 把死 pid 当「已在跑」）</td><td><span class="tag good">✅ 已加</span></td></tr>
+<tr><td>语音复活</td><td>13:30 手动 <code>sh voice_run.sh</code>：PID 19778 + arecord 21072，stream_config 已记录</td><td><span class="tag good">✅ 在跑</span></td></tr>
+</table>
+
+<h2>五、避免再出现（预防措施，按优先级）</h2>
+<ol>
+<li><b>看门狗必须验证“真的起了”</b>：跑完等 3 秒，查 <code>pgrep -f voice_assistant.py</code> 有结果才算成功；没有就 <b>每轮重试</b>（而不是一发即忘）。<span class="tag warn">建议加</span></li>
+<li><b>心跳监控要包含「有没有收到唤醒」</b>：现在是「进程在 = 正常」，但即使进程在也可能 arecord 死。建议 watchdog 以 <code>voice.jsonl 最近 5 分钟有 stream_progress</code> 为判据（有数据=活）。<span class="tag warn">建议加</span></li>
+<li><b>内存阈值告警</b>：MemAvailable &lt; 200 MB 或 logd &gt; 100 MB 时，记录事件 + 自动清 <code>logd</code>（<code>logread -c</code>）。<span class="tag warn">建议加</span></li>
+<li><b>开机自检增加一项</b>：验证「sh voice_run.sh 能否在 3 秒内拉起进程」，配套告警。<span class="tag warn">建议加</span></li>
+<li><b>日志：voice.log 0 字节本身就该报警</b>（说明启动脚本没执行过）——加了启动校验后这是自然覆盖。</li>
+</ol>
+
+<h2>六、需要说明的偏见（口径）</h2>
+<ul>
+<li>本报告全部数字来自 <b>板端日志（voice.jsonl / voice_watchdog.log / top / free / ps）</b> 与<b>现场命令</b>，无估算。</li>
+<li><b>与本机 135M 小模型训练无关</b>：训练全程在华为笔记本 `~/small_lm/`，12:07 结束；无 scp、无 deploy 到板子。</li>
+<li>「不到 50%」是用户现场体感的表述；本报告把实际状态量化为「11 小时 0 响应 + 短时可用」。</li>
+<li>当前报告成文时（13:4x）板子处于 <code>ping 通但 SSH/HTTP 不回</code> 的过载态——修复的验证还差一步「看门狗自愈测试」（杀一次语音，等 1 分钟看是否自动起来）；板子恢复后补测。</li>
+</ul>
+
+<p class="footer">数据来源：/data/ai_cpe/logs/voice.jsonl（01:20–13:30）、/data/ai_cpe/logs/health/voice_watchdog.log（13:01–13:30）、/data/ai_cpe/logs/health/voice_guard.log、实时 ps/free/top、现场操作记录。<br>
+编制：Hermes · 2026-12-25 · RG660MK AI CPE（MT7988 · 1.49 GB 内存）</p>
+</body>
+</html>

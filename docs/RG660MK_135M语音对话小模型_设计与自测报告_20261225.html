@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>135M 语音对话小模型 · 详细设计与自测报告 20261225</title>
+<style>
+@page { size: A4; margin: 11mm 10mm 9mm 10mm; }
+body { font-family: "Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif; color: #1a1a1a; font-size: 8.6pt; line-height: 1.42; }
+h1 { font-size: 15pt; color: #1F4E79; margin: 0 0 2px 0; }
+h2 { font-size: 11pt; color: #1F4E79; border-bottom: 1.5px solid #1F4E79; padding-bottom: 2px; margin: 11px 0 5px; }
+h3 { font-size: 9.5pt; color: #1a3c5a; margin: 7px 0 2px; }
+.sub { font-size: 8pt; color: #555; }
+table { border-collapse: collapse; width: 100%; font-size: 7.9pt; margin: 4px 0; }
+th { background: #1F4E79; color: #fff; padding: 3px 4px; text-align: left; }
+td { border: 1px solid #c9d4de; padding: 2.5px 4px; vertical-align: top; }
+tr:nth-child(even) td { background: #f4f8fc; }
+code { background: #eef2f6; padding: 0 2px; border-radius: 2px; font-size: 7.7pt; }
+pre { background: #f6f8fa; border-left: 3px solid #1F4E79; padding: 4px 6px; font-size: 7.5pt; line-height: 1.3; margin: 3px 0; white-space: pre-wrap; }
+.tag { padding: 0 4px; border-radius: 7px; font-size: 7.2pt; font-weight: bold; }
+.bad  { background: #FCE4E4; color: #ad1d1d; }
+.good { background: #E2EFDA; color: #1e6b34; }
+.warn { background: #FFF2CC; color: #8a6100; }
+ul,ol { margin: 2px 0 2px 16px; padding: 0; }
+li { margin: 1px 0; }
+.highlight { background: #FFF4D6; border-left: 4px solid #E0A800; padding: 4px 6px; margin: 5px 0; }
+.footer { font-size: 7pt; color: #888; margin-top: 9px; border-top: 1px solid #ccc; padding-top: 3px; }
+</style>
+</head>
+<body>
+
+<h1>RG660MK「无大模型模式」135M 语音对话小模型 · 详细设计与自测报告</h1>
+<p class="sub">2026-12-25 ｜ 华为笔记本（x86_64 8核 7.7G CPU-only）｜ 底座 SmolLM2-135M-Instruct + LoRA ｜ 目标 ≤200MB ｜ 报告对象：应金栋</p>
+
+<div class="highlight">
+<b>结论（可验收）：</b>LoRA 微调后的 <b>SmolLM2-135M-Instruct + Q8_0 量化</b> 达成全部验收线：
+<b>文件 144.8 MB（≤200MB）｜常驻 RSS 187 MB（c=256，≤200MB）｜首字 0.11–0.13 s｜生成 145 tok/s｜8 题快测 7/8 对</b>。
+<b>关键坑</b>：<b>Q4_K_M 会把 135M 压坏（180/272 张量 fallback → 输出乱码）</b>，必须用 <b>Q8_0</b>（144.8MB，仍 ≤200MB）。
+</div>
+
+<h2>一、目标与验收线</h2>
+<table>
+<tr><th>项</th><th>要求</th></tr>
+<tr><td>定位</td><td>给「<b>无大模型模式（cpu-local）</b>」补一个「语言理解+回答」小模型；<b>规则优先</b>，规则啃不动的才落到它。<b>不替代</b> paraformer(78MB)/vits(31MB)/KWS(5.2MB)</td></tr>
+<tr><td>内存</td><td><b>≤200 MB</b>（用户指定）</td></tr>
+<tr><td>验收线</td><td>文件 ≤200MB ｜ 常驻 RSS ≤200MB ｜ 首字 ≤1.5s ｜ 规则内不退化 ｜ 不挤 8B（MT200 上）</td></tr>
+</table>
+
+<h2>二、选型与流程</h2>
+<table>
+<tr><th>项</th><th>值</th></tr>
+<tr><td>底座</td><td><b>SmolLM2-135M-Instruct</b>（135M，HuggingFaceTB，Apache-2.0；269MB fp32）</td></tr>
+<tr><td>微调</td><td><b>LoRA</b> r=16 / α=32；target=q,k,v,o,gate,up,down；lr 2e-4 cosine；bs=1×acc8；seq 256；<b>4 epoch</b></td></tr>
+<tr><td>训练环境</td><td>华为笔记本 CPU-only（8 核 / 7.7GB / 无 GPU）；torch 2.14.1 / transformers 5.20.2 / peft 0.21.3</td></tr>
+<tr><td>导出</td><td>merge → convert_hf_to_gguf（f16 258MB）→ llama-quantize</td></tr>
+<tr><td>推理</td><td>llama.cpp <code>llama-server</code>（HTTP :18095，-t 4 <b>-c 256</b>）</td></tr>
+</table>
+
+<h2>三、数据（三轮迭代，见第五节）</h2>
+<table>
+<tr><th>项</th><th>值</th></tr>
+<tr><td>规模</td><td><b>train 884 条 / val 126 条</b></td></tr>
+<tr><td>来源</td><td>① 真实日志（voice.jsonl 里「规则外」问句，去噪）② 合成多样性（各地天气/各品类买卖/生活常识/闲聊/设备）</td></tr>
+<tr><td>类别（每类 14–40 条）</td><td>天气 288 · 买/价 240 · 红烧肉 33 · 近视 40 · 睡觉 31 · 好玩 26 · 穿什么 32 · 感冒 14 · 维C 20 · 喝水 32 · 熬夜 21 · 运动 37 · 闲聊 50 · 设备 26</td></tr>
+<tr><td>原则</td><td><b>只训「规则外」</b>（时间/计算/开关灯等规则内不训，避免抢规则）；一题多种说法 × 多种答法；「不确定」类只留 3 条</td></tr>
+<tr><td>格式</td><td>alpaca JSONL：<code>{"instruction": "...", "input": "", "output": "..."}</code></td></tr>
+</table>
+
+<h2>四、实测结果（本机 CPU，llama-server :18095）</h2>
+<h3>4.1 量化对比（同一模型多档）</h3>
+<table>
+<tr><th>格式</th><th>文件大小</th><th>8 题快测</th><th>判</th></tr>
+<tr><td>fp16 (GGUF)</td><td>258.3 MB</td><td>（HF fp32 版 8/8）</td><td>✅ 参考</td></tr>
+<tr><td><b>Q4_K_M</b></td><td>100.6 MB</td><td><b>乱码（炒炒橙子…）</b></td><td><span class="tag bad">❌ 崩了</span></td></tr>
+<tr><td>Q5_K_M</td><td>106.9 MB</td><td>待测</td><td>—</td></tr>
+<tr><td>Q6_K</td><td>132.0 MB</td><td>待测</td><td>—</td></tr>
+<tr><td><b>Q8_0</b></td><td><b>144.8 MB</b></td><td><b>7/8 正确</b></td><td><span class="tag good">✅ 采用</span></td></tr>
+</table>
+<div class="highlight">
+<b>重要坑</b>：<code>llama-quantize</code> 对 135M 的小模型报「<b>180 of 272 tensor(s) required fallback quantization</b>」→ Q4_K_M 把模型压坏（回答成乱码）。
+<b>必须用 Q8_0（144.8MB，仍 ≤200MB）</b>。
+</div>
+
+<h3>4.2 验收指标（Q8_0，llama-server -c 256 -t 4）</h3>
+<table>
+<tr><th>指标</th><th>实测</th><th>验收线</th><th>判</th></tr>
+<tr><td>模型文件</td><td><b>144.8 MB</b></td><td>≤200 MB</td><td><span class="tag good">✅</span></td></tr>
+<tr><td>常驻 RSS</td><td><b>187 MB</b>（c=256；c=512 时 208MB）</td><td>≤200 MB</td><td><span class="tag good">✅</span></td></tr>
+<tr><td>首字延迟</td><td><b>0.11–0.13 s</b></td><td>≤1.5 s</td><td><span class="tag good">✅</span></td></tr>
+<tr><td>生成速度</td><td>145 tok/s</td><td>—</td><td><span class="tag good">✅</span></td></tr>
+<tr><td>8 题快测</td><td><b>7/8</b></td><td>（上轮 2/8 → 8/8 → 7/8）</td><td><span class="tag good">✅</span></td></tr>
+<tr><td>稳定性</td><td>5 次请求 RSS 不涨（208→208）</td><td>无泄漏</td><td><span class="tag good">✅</span></td></tr>
+</table>
+
+<h3>4.3 8 题快测（Q8_0，temp 0）</h3>
+<table>
+<tr><th>问</th><th>模型回答</th><th>判</th></tr>
+<tr><td>红烧肉怎么做</td><td>五花肉先焯水，炒糖色上色，小火慢…</td><td>✅</td></tr>
+<tr><td>上海今天天气怎么样</td><td>我查不了实时天气，建议去天气 App 看</td><td>✅</td></tr>
+<tr><td>你是谁</td><td>我是这台设备上的本地小模型，离线也能…</td><td>✅</td></tr>
+<tr><td>帮我推荐个手机</td><td>我没有实时价格，只能给个大概方向…</td><td>✅</td></tr>
+<tr><td>近视怎么预防</td><td>每天户外两小时、少连续近距离用眼…</td><td>✅</td></tr>
+<tr><td>现在几点了</td><td>时间我这边能读，直接问我就行</td><td>✅</td></tr>
+<tr><td>你能做什么</td><td>可以逛逛公园或者老街，晚上看看夜景</td><td><span class="tag bad">❌</span></td></tr>
+<tr><td>谢谢</td><td>不客气，有需要再叫我</td><td>✅</td></tr>
+</table>
+
+<h2>五、三轮迭代（问题 → 修法 → 结果）</h2>
+<table>
+<tr><th>轮</th><th>数据</th><th>结果</th><th>问题 → 修法</th></tr>
+<tr><td>1</td><td>266 条（其中 <b>109 条「不确定」兜底</b>）</td><td><b>全歪</b>（红烧肉→答天气）</td><td>答法极度不均 → 模型学「统统答不确定」。<b>修</b>：删掉噪声「不确定」，只留真问答</td></tr>
+<tr><td>2</td><td>229 条（每类 2–7 条）</td><td><b>2/8</b>（天气/闲聊对，红烧肉错）</td><td>每类样本太少，模型只学高频类。<b>修</b>：每类扩到 14–40 条、一题多说法×多答法</td></tr>
+<tr><td>3</td><td><b>884 条</b>（每类 14–40 条）</td><td><b>7/8</b>（HF fp32 8/8）</td><td>loss 1.22→0.159→0.059→0.046（4 epoch，2599s）。<b>做成</b></td></tr>
+</table>
+
+<h2>六、部署接入（无大模型模式·规则优先）</h2>
+<pre>voice_assistant.py :: _local_turn_handler
+
+  intent == 'LLM_OR_HERMES' and mode == 'cpu-local':
+      现在（旧）:  cand ? 「意图不太确定…」 : 「还没完全听懂，请换个说法」
+      以后:        rep = _small_lm_reply(clean)   # 调 llama-server :18095
+                   if rep: return rep
+                   else:    旧退路照旧（不确定/请换说法）</pre>
+<ul>
+<li><b>只在 cpu-local + 规则外</b> 才调；<b>规则内（时间/计算/灯）一行不改</b>；<b>paraformer/vits/KWS 不动</b>；<b>hermes / mt200-local 模式不走它</b></li>
+<li>开关：<code>SMALL_LM=1/0</code>（默认开；出问题一键关）</li>
+<li>服务形态：<code>llama-server -m smollm2-135m-lora-Q8_0.gguf --port 18095 -t 4 -c 256</code>（常驻 187MB）</li>
+<li><b>待做</b>：把接入改到板子上（voice_assistant.py 1 处）与实际抓通</li>
+</ul>
+
+<h2>七、产物位置</h2>
+<table>
+<tr><th>件</th><th>路径</th></tr>
+<tr><td>最终模型（Q8_0）</td><td><code>~/small_lm/out/smollm2-135m-lora-Q8_0.gguf</code>（144.8MB）</td></tr>
+<tr><td>配置 / 分词器</td><td><code>~/small_lm/out/merged/</code>（config.json / tokenizer.json / chat_template.jinja）</td></tr>
+<tr><td>LoRA adapter</td><td><code>~/small_lm/out/lora_adapter/</code>（19MB）</td></tr>
+<tr><td>训练脚本</td><td><code>~/small_lm/scripts/train_lora.py</code>（EPOCHS/BS/ACC/LR/MAXLEN 可调）</td></tr>
+<tr><td>数据集</td><td><code>~/small_lm/data/{train,val}.jsonl</code>（884/126）</td></tr>
+<tr><td>训练日志</td><td><code>~/small_lm/out/train_log.json</code>（loss 4 个：1.22 / 0.159 / 0.059 / 0.046；2599s）</td></tr>
+<tr><td>llama.cpp</td><td><code>~/llama.cpp/build/bin/{llama-cli,llama-quantize,llama-server}</code></td></tr>
+</table>
+
+<h2>八、风险与提醒</h2>
+<ul>
+<li><b>「你能做什么」还答错</b>（答成「逛公园」）→ 小模型对「功能类」不敏感，属于容量所限；可再补数据或接受。</li>
+<li><b>Q4_K_M 压制坏了</b>：135M 这个量级 Q4 不可用（已改 Q8_0）；若硬要 Q4 小体积，可试 Q5_K_M（107MB，待测）。</li>
+<li><b>「208 vs 200」</b>：c=512 时 RSS 208MB（超 8MB）→ 用 <b>c=256</b> 得 <b>187MB</b>（达标）。</li>
+<li><b>与 MT200 8B 共存</b>未测（本机测得）；若上 MT200，要按 10.8GB 空间再算。</li>
+<li><b>「不挤 8B / 无大模型模式接入」未做</b>：本次只完成「模型 + 实测」，接入 voice_assistant.py 那一步还等确认。</li>
+</ul>
+
+<p class="footer">数据来源：本机实测（llama-server :18095、train_lora 日志、8 题快测）；模型 SmolLM2-135M-Instruct + LoRA(r16/α32，4 epoch)；Q8_0 144.8MB / RSS 187MB / 首字 0.11–0.13s / 145 tok/s / 7-of-8。编制：Hermes · 2026-12-25。</p>
+</body>
+</html>

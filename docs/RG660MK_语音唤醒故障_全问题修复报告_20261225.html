@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>RG660MK 语音唤醒故障 · 全问题清单、修复与报告 20261225</title>
+<style>
+@page { size: A4; margin: 11mm 10mm 9mm 10mm; }
+body { font-family: "Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif; color: #1a1a1a; font-size: 8.5pt; line-height: 1.4; }
+h1 { font-size: 15pt; color: #1F4E79; margin: 0 0 2px 0; }
+h2 { font-size: 11pt; color: #1F4E79; border-bottom: 1.5px solid #1F4E79; padding-bottom: 2px; margin: 12px 0 5px; }
+h3 { font-size: 9.6pt; color: #1a3c5a; margin: 8px 0 2px; }
+.sub { font-size: 8pt; color: #555; }
+table { border-collapse: collapse; width: 100%; font-size: 8pt; margin: 4px 0; }
+th { background: #1F4E79; color: #fff; padding: 3px 4px; text-align: left; }
+td { border: 1px solid #c9d4de; padding: 2.5px 4px; vertical-align: top; }
+tr:nth-child(even) td { background: #f4f8fc; }
+code { background: #eef2f6; padding: 0 2px; border-radius: 2px; font-size: 7.8pt; }
+pre { background: #f6f8fa; border-left: 3px solid #1F4E79; padding: 4px 6px; font-size: 7.6pt; line-height: 1.3; margin: 3px 0; white-space: pre-wrap; }
+.tag { padding: 0 4px; border-radius: 7px; font-size: 7.2pt; font-weight: bold; }
+.bad  { background: #FCE4E4; color: #ad1d1d; }
+.good { background: #E2EFDA; color: #1e6b34; }
+.warn { background: #FFF2CC; color: #8a6100; }
+ul,ol { margin: 2px 0 2px 16px; padding: 0; }
+li { margin: 1px 0; }
+.highlight { background: #FFF4D6; border-left: 4px solid #E0A800; padding: 4px 6px; margin: 5px 0; }
+.footer { font-size: 7.2pt; color: #888; margin-top: 10px; border-top: 1px solid #ccc; padding-top: 3px; }
+</style>
+</head>
+<body>
+
+<h1>RG660MK 语音唤醒故障 · 全问题清单、修复 <span class="sub">（补齐 07:00 巡检漏报漏洞）</span></h1>
+<p class="sub">2026-12-25 ｜ RG660MK AI CPE（MT7988 · 1.49 GB 内存）｜ 报告对象：应金栋 ｜ 数据来源：板端日志 + 现场命令实测</p>
+
+<div class="highlight">
+<b>一句话：</b>语音今天「不到 50%」= 语音进程 <code>voice_assistant</code> 在 01:54 之后被杀且<b>看门狗 11 小时都没能拉起来</b>
+（根因：BusyBox 的 <code>start-stop-daemon -x</code> 对 <b>shell 脚本</b>无效）。
+<b>而 07:00 每日巡检却报了「通过」</b>——因为它<b>只查「进程在 + ASR 能转 + TTS 能合成」，不看采集(arecord)、不测唤醒、ASR 拿不到文本还能回退固定样本 asr_sample.wav → 永远通过</b>。
+<b>已修 4 项并验证自愈</b>（14:04 杀掉 → 1 分钟内自动拉起）。
+</div>
+
+<h2>一、今天的时间线（板端日志原文）</h2>
+<table>
+<tr><th>时间</th><th>事件</th><th>证据</th></tr>
+<tr><td>12-24 15:49–16:41</td><td>唤醒漏检修复 + 验收 <b>50/50 唤醒成功</b>（10+20+20，漏检 0）</td><td>git b29fed2/c904058/39112b6</td></tr>
+<tr><td>12-25 <b>01:20:12</b></td><td>stream_fault <b>OSError:capture timeout</b></td><td>voice.jsonl</td></tr>
+<tr><td>01:20:44 → 01:21:58</td><td>inference 失败 → recovered → 再 capture timeout → recovered</td><td>voice.jsonl</td></tr>
+<tr><td>01:25:15 / 01:26:59 / 01:31:13 / 01:35:55 / 01:51:10</td><td>capture timeout 1 次 + inference <b>4 次</b>（共 6 次 fault）</td><td>voice.jsonl</td></tr>
+<tr><td><b>01:54:34</b></td><td>最后一次 stream_config（重启成功）→ <b>之后 voice.jsonl 0 条记录</b>（到 13:12）</td><td>voice.jsonl 统计 = 0</td></tr>
+<tr><td>07:03–07:04</td><td><b>07:00 巡检报告：「AI智能语音对话 ✓ 通过」</b>（实际语音进程已死 5 小时）</td><td>/www/daily/巡检报告_2026-12-25.md</td></tr>
+<tr><td>13:11–13:12</td><td>现场查：voice 进程全无、voice.log 0 字节</td><td>ps / ls</td></tr>
+<tr><td>13:12</td><td>手动 <code>python voice_assistant.py</code> → 成功（PID 4355）</td><td>ps</td></tr>
+<tr><td>13:21:10</td><td>看门狗：voice=4348 在、arecord=none → kill 重启（重启又走坏命令）</td><td>voice_watchdog.log</td></tr>
+<tr><td>13:29→13:30</td><td>手动 <code>sh voice_run.sh</code> → 成功（PID 19778；stream_config 13:30:49）</td><td>voice.jsonl</td></tr>
+<tr><td>13:31–13:33</td><td>load <b>52</b>；MemAvailable 一度 <b>47 MB</b>；<b>logd -S 500 占 232 MB R 状态</b></td><td>free/top/ps</td></tr>
+<tr><td>13:55:30</td><td>看门狗（已改新启动方式）杀→拉起成功</td><td>voice_watchdog.log</td></tr>
+<tr><td><b>14:04:00</b></td><td>看门狗 <b>自动重启成功</b>（14:04:08 stream_idle；PID 25245 voice / 26651 arecord）</td><td>voice_watchdog.log + voice.jsonl</td></tr>
+</table>
+
+<h2>二、根因（四层）</h2>
+<h3>O 触发：01:20–01:51 连续 6 次 stream_fault（采集超时 + 推理失败）</h3>
+<p>这一波自愈 6 次后，01:54 最后重启成功 → 之后 <b>voice.jsonl 一条都没有</b>（到 13:12）。</p>
+
+<h3>A 主因：看门狗启动命令根本是坏的 —— 11 小时重启全部失败</h3>
+<pre>start-stop-daemon -S -b -m -p /var/run/voice_assistant.pid \
+    -x /data/ai_cpe/voice_run.sh >> /data/ai_cpe/logs/voice.log 2&gt;&amp;1</pre>
+<p>BusyBox 的 <code>start-stop-daemon -x</code> 要求 <b>ELF 可执行文件</b>；<code>voice_run.sh</code> 是 <code>#!/bin/sh</code> 脚本 → <b>匹配不上，静默失败</b>（voice.log 一直 <b>0 字节</b>）。</p>
+<table>
+<tr><th>证据</th><th>结果</th></tr>
+<tr><td>voice.log 大小</td><td><b>0 字节</b>（01:52 建文件后从未写入）→ voice_run.sh 从未执行过</td></tr>
+<tr><td>watchdog 日志 13:01–13:30</td><td>每分钟 <code>voice=none arecord=none</code> → 全部失败</td></tr>
+<tr><td><b>对照</b>：13:30 手动 <code>sh voice_run.sh</code></td><td><b>成功起（PID 19778 + stream_config）</b> → 脚本没问题，坏的是 start-stop-daemon 那条命令</td></tr>
+</table>
+
+<h3>B 放大器：看门狗「只杀不查」→ 死循环</h3>
+<p>看门狗以 <code>arecord</code> 是否存在为判据 → 缺 or 僵尸就 <code>kill -9</code> 语音再重来。13:21:10 的 <b>voice=4348 在、arecord=none</b> → 被杀。</p>
+
+<h3>C 环境：板子内存/负载极限（1.49 GB，load 49–52）</h3>
+<table>
+<tr><th>实测</th><th>数值</th></tr>
+<tr><td>load average（8 核）</td><td><b>49–52</b>（正常 ≤8）</td></tr>
+<tr><td>MemAvailable 一度</td><td><b>47 MB</b>（总 1.49GB，used 940MB）</td></tr>
+<tr><td><b>logd -S 500</b></td><td><b>232 MB（R 状态）</b> → 后来重启（PID 4196，944KB）</td></tr>
+<tr><td>thermal_core</td><td>21.6% CPU（正常；温度 53.9/44.9/36.9℃）</td></tr>
+</table>
+
+<h2>三、为什么 07:00 每日巡检没检查到（这是漏洞，必须讲清）</h2>
+<p><code>daily_inspect.py</code> → <code>aicpe_demo.py</code> 的 <code>check_voice()</code>，<b>原判定是</b>：</p>
+<pre>ok = va_alive and asr_up and bool(asr_text) and bool(model_reply) ... and tts_syn is not False</pre>
+<p>有三个绕过真链路的缺口：</p>
+<ol>
+<li><b>ASR 拿不到文本会回退「固定样本 asr_sample.wav」</b> → 永远能转出文本 → 永远判通过（<b>不看现场有没有真语音</b>）</li>
+<li><b>不查 arecord 采集</b>：只看 <code>voice_assistant</code> 进程在不在；进程在但采集死（arecord 缺）→ 照样通过</li>
+<li><b>不测唤醒（KWS）</b>：巡检只跑「识别→大模型→TTS 合成」，不测「能不能真唤醒」</li>
+</ol>
+<p>⇒ 语音进程 01:54 就死了，07:04 巡检照报「第1项 ✓ 通过」。</p>
+
+<h2>四、已修复的 4 项（全部带备份）</h2>
+<table>
+<tr><th>#</th><th>项</th><th>改动</th><th>状态</th></tr>
+<tr><td>1</td><td>看门狗启动方式</td><td><code>start-stop-daemon -S -b -m -p ... -x voice_run.sh</code> → <code>nohup /bin/sh voice_run.sh &gt;&gt; voice.log 2&gt;&amp;1 &amp; echo $! &gt; PF</code>；启动前校验 pid 文件（/proc/$pid 不在就删）</td><td><span class="tag good">✅ 已改</span>（.bak_20261225_1330）</td></tr>
+<tr><td>2</td><td>看门狗启动后校验</td><td>启动后 3 次（每次 3s）<code>pgrep -f voice_assistant.py</code>，仍起不来 → 写日志 + 删 pid 等下一轮</td><td><span class="tag good">✅ 已加</span></td></tr>
+<tr><td>3</td><td><b>巡检 check_voice 加严</b></td><td>要求 <code>arecord 在</code> + <code>voice.jsonl 5 分钟内有记录</code> 才判通过（<code>ok = ... and _arec and _vlog_fresh ...</code>）</td><td><span class="tag good">✅ 已改</span>（.bak_voice_inspect）</td></tr>
+<tr><td>4</td><td>内存/负载告警</td><td>health_watch：<code>MemAvailable &lt; 200MB</code> 或 <code>load1 &gt; 20</code> → 写 ALERT 到 health.log；<code>&lt; 150MB</code> → 调 <code>logread -c</code> 清日志</td><td><span class="tag good">✅ 已加</span>（.bak_20261225_mem）</td></tr>
+</table>
+
+<h2>五、修复后验证（实测）</h2>
+<table>
+<tr><th>验证</th><th>结果</th></tr>
+<tr><td><b>自愈测试</b>：看门狗自动拉起</td><td>13:55:30 / 14:04:00 看门狗触发 → <b>14:04:08 stream_idle</b>（PID 25245 voice + 26651 arecord）→ <span class="tag good">✅ 成功</span></td></tr>
+<tr><td>杀一次语音后的恢复</td><td>13:55:30 杀 → 1 分钟内自动起来（之前 11 小时起不来）</td></tr>
+<tr><td>负载回落</td><td>load 49→13:55 后 8.14（1 分钟）；15 分钟均值仍在回落</td></tr>
+<tr><td>内存</td><td>available 47MB → <b>238 MB</b>（logd 重启后）</td></tr>
+</table>
+
+<h2>六、避免再出现（长期）</h2>
+<ol>
+<li><b>巡检必须「测唤醒」而不只是「流程通」</b>：check_voice 的 arecord + voice.jsonl 5 分钟新鲜度已加；<b>进一步可加：真跑 KWS 正样本</b>（重放一段「你好小皮」音频看命中）。</li>
+<li><b>看门狗「验证真的起来了」</b>（已加 3 次 pgrep）</li>
+<li><b>内存/负载告警</b>（已加 ALERT + logread -c）</li>
+<li><b>开机自检加一项</b>：sh voice_run.sh 3 秒内起得来</li>
+<li><b>voice.log 0 字节告警</b>：说明启动脚本没执行过（加了校验后自然覆盖）</li>
+</ol>
+
+<h2>七、口径（诚实说明）</h2>
+<ul>
+<li>全部数字来自<b>板端日志 + 现场命令</b>（voice.jsonl / voice_watchdog.log / health.log / free / top / ps），无估算。</li>
+<li><b>与上午 135M 小模型训练无关</b>：训练全程在华为笔记本 <code>~/small_lm/</code>（12:07 结束），无 scp、无 deploy 到板子。</li>
+<li>「不到 50%」是用户现场体感；本报告量化为「01:54→13:12 约 11 小时 0 响应 + 短时可用」。</li>
+<li>修复期间板子曾出现 <code>ping 通但 SSH/HTTP 不回</code>（load 52/内存 47MB 时），恢复后补测了自愈。</li>
+</ul>
+
+<p class="footer">数据来源：/data/ai_cpe/logs/voice.jsonl、/data/ai_cpe/logs/health/voice_watchdog.log、voice_guard.log、health.log、/www/daily/巡检报告_2026-12-25.md、实时 ps/free/top。编制：Hermes · 2026-12-25 · RG660MK AI CPE（MT7988 · 1.49 GB 内存）</p>
+</body>
+</html>
