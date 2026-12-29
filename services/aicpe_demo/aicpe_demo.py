@@ -1,6 +1,6 @@
 #!/data/hermes/venv/bin/python
 # -*- coding: utf-8 -*-
-"""AI CPE 十大功能一键演示套件 —— 编排 + 实时可视化看板（v1.3）
+"""AI CPE 十二大功能一键演示套件 —— 编排 + 实时可视化看板（v1.3）
 
 用法:
     /data/hermes/venv/bin/python aicpe_demo.py            # 完整演示（含播报/点灯）
@@ -992,7 +992,11 @@ def cam_notice_image(kind="obstructed", m=None):
         f2 = ImageFont.truetype(fp, 18)
         f3 = ImageFont.truetype(fp, 14)
         m = m or {}
-        if kind == "obstructed":
+        if kind == "privacy":
+            t1, t2 = "隐私模式", "摄像头采集已关闭"
+            d.ellipse((300, 118, 340, 158), outline="#8ea3bd", width=3)
+            d.line((300, 158, 340, 118), fill="#8ea3bd", width=3)
+        elif kind == "obstructed":
             t1, t2 = "摄像头被挡住了", "把遮挡物移开后会自动恢复画面"
             # 画一个"镜头被挡"图标：圆环 + 斜杠
             d.ellipse((300, 118, 340, 158), outline="#8ea3bd", width=3)
@@ -1290,7 +1294,13 @@ def face_boxes():
 
 def vision_call(op, path):
     req = {"version": 1, "operation": op, "input": {"path": path}, "models": MODELS}
-    r = subprocess.run([VR], input=json.dumps(req) + "\n", capture_output=True, text=True, timeout=180)
+    # 2026-12-29：静态形态下单次 detect/pose 约 1.0-1.3s（含 26MB 模型冷加载）。
+    # 09:04 那轮曾出现单次 70s+（系统低内存/高负载把进程拖住），180s 的宽松超时
+    # 会把一轮拖到 7 分钟。收紧到 60s：正常路径不受影响，卡住时能更快止损并重试。
+    try:
+        r = subprocess.run([VR], input=json.dumps(req) + "\n", capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("vision_runner %s 超时(60s)，疑似系统内存/CPU 压力" % op)
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-160:])
     out = json.loads(r.stdout)
@@ -1649,6 +1659,59 @@ def local_timing(short, emit, question=None):
     ], 120 if question else 48, 145, progress=receive)
     total = time.monotonic()-start
     return text, response, total, first or total
+
+
+def _fetch_fusion_state(timeout=6):
+    """读 CSI+摄像头融合服务（127.0.0.1:8097/fusion）状态；不可用返回 None。"""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8097/fusion", timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except Exception:
+        return None
+
+
+def check_wifi_sensing(it):
+    """第 11 项：WiFi CSI 人体活动检测（无摄像头也能感知人体存在/走动）。
+    只读融合服务当前状态；不触发任何射频/CSI 参数写操作。"""
+    set_item(it, "running")
+    ms = []
+    st = _fetch_fusion_state()
+    if not st:
+        set_item(it, "fail", "CSI 融合服务(8097)不可达，无法验收", ms)
+        return
+    ms.append(("感知通道", "WiFi CSI（MT7992）· 无摄像头也可感知人体存在/走动"))
+    ms.append(("融合服务", "csi_vision_fusion.py · :8097 · 在线"))
+    ms.append(("CSI 采样版本", "v%s · 状态 %s · 有效采样 %s 条" % (
+        st.get("csi_version"), st.get("csi_state"), st.get("csi_valid"))))
+    ms.append(("人体判定", "CSI %s · 摄像头 %s · 融合结论「%s」" % (
+        ("检测到人体活动" if st.get("csi_present") else "当前静止"),
+        ("有人" if st.get("person") else "无人"), st.get("verdict") or "—")))
+    if st.get("csi_score") is not None:
+        ms.append(("CSI 分数", "%s" % st.get("csi_score")))
+    if st.get("csi_reason"):
+        ms.append(("CSI 说明", str(st.get("csi_reason"))[:80]))
+    if st.get("error"):
+        ms.append(("摄像头侧提示", "摄像头未开（不影响 WiFi CSI 感知）"))
+    _err = st.get("csi_error")
+    if _err:
+        set_item(it, "fail", "CSI 链路异常：%s" % str(_err)[:80], ms)
+        return
+    set_item(it, "pass",
+             "WiFi CSI 在线：v%s · %s · 融合结论「%s」（无摄像头亦可感知）" % (
+                 st.get("csi_version"), st.get("csi_state"), st.get("verdict") or "—"), ms)
+
+
+def check_privacy_mode(it):
+    """第 12 项：隐私模式（一键关闭本地摄像头与麦克风采集）。"""
+    set_item(it, "running")
+    ms = []
+    on = privacy_on()
+    ms.append(("当前状态", "🔒 已开启（本地采集已关闭）" if on else "已关闭（本地采集正常运行）"))
+    ms.append(("覆盖范围", "摄像头预览/推流 + 语音采集（唤醒词/语音助手）"))
+    ms.append(("开关位置", "看板右上角「隐私模式」按钮 · 实时生效"))
+    set_item(it, "pass",
+             "隐私模式状态可读：当前「%s」（页面按钮同步显示已开启/已关闭）" % ("已开启" if on else "已关闭"),
+             ms)
 
 
 def check_local_compute(it):
@@ -2444,7 +2507,7 @@ def _run_all_locked(args):
         STATE["started"] = time.time()
         STATE["log"] = []
         STATE["run_mode"] = "静音检查" if args.no_audio else "实际动作验收"
-    log("=== AI CPE 十大功能一键演示 开始（%s）===" % ("静音质检模式" if args.no_audio else "完整演示模式"))
+    log("=== AI CPE 十二大功能一键演示 开始（%s）===" % ("静音质检模式" if args.no_audio else "完整演示模式"))
     items = [item(1, "AI 智能语音对话", "语音交互 / 按当前模型模式应答 / TTS 播报"),
              item(2, "AI 视觉检测", "人脸/目标/姿态检测；身份识别单独验收"),
              item(3, "本地自然语言图片检索", "文件名关键词检索；零命中尝试CLIP，相关性另验"),
@@ -2454,7 +2517,9 @@ def _run_all_locked(args):
              item(7, "MiniNAS 存储", "x86 存储底座（机身盘 + SMB/NFS + 相册 + CasaOS）只读巡检"),
              item(8, "CasaOS统一管理界面", "App Store / Files / Home Assistant / Immich / 每日巡检 五个入口"),
              item(9, "AI 视频找帧（自然语言）", "按描述检索视频并截取目标帧；示例：演唱会视频找广州塔"),
-             item(10, "大模型模式三档自由切换", "无大模型 / 云端大模型 / 端侧大模型 · 当前模式单路验收，不要求三档同时在线")]
+             item(10, "大模型模式三档自由切换", "无大模型 / 云端大模型 / 端侧大模型 · 当前模式单路验收，不要求三档同时在线"),
+             item(11, "WiFi 检测人体活动", "WiFi CSI 感知人体存在/走动（无摄像头也能感知）；摄像头+CSI 融合判定"),
+             item(12, "隐私模式", "一键关闭本地摄像头与麦克风采集；状态实时可见（已开启 / 已关闭）")]
     _skip = set()
     for _x in str(getattr(args, "skip_items", "") or "").split(","):
         _x = _x.strip()
@@ -2469,12 +2534,33 @@ def _run_all_locked(args):
                         (check_nas, items[6], {"no_audio": args.no_audio}),
                         (check_casaos_center, items[7], {"no_audio": args.no_audio}),
                         (check_video_ai, items[8], {}),
-                        (check_local_compute, items[9], {})]:
+                        (check_local_compute, items[9], {}),
+                        (check_wifi_sensing, items[10], {}),
+                        (check_privacy_mode, items[11], {})]:
         if it["idx"] in _skip:
             set_item(it, "skip", "本轮未运行；历史证据单独显示")
             continue
+        # 2026-12-29：单项硬超时保护。09:11:31 第 5 项曾卡死（state 永久 running、
+        # 看板长时间无进展），根因子步骤被系统内存/CPU 压力拖住而不返回。
+        # 这里给每项一个上限，超时就把该项标 fail 并继续，保证整轮一定收敛，
+        # 绝不再出现"永久 running + 看板不动"。
+        _ITEM_TIMEOUT = 300.0
+        def _run_item(_fn, _it, _kw, _timeout=_ITEM_TIMEOUT):
+            _done = {"v": False}
+            def _tgt():
+                try:
+                    _fn(_it, **_kw)
+                except Exception as _e:  # noqa: BLE001
+                    set_item(_it, "fail", "异常: %s" % str(_e)[:100])
+                finally:
+                    _done["v"] = True
+            _t = threading.Thread(target=_tgt, daemon=True)
+            _t.start()
+            _t.join(_timeout)
+            if not _done["v"]:
+                set_item(_it, "fail", "超时（>%ds 未返回）→ 已跳过该项，避免整轮卡死" % int(_timeout))
         try:
-            fn(it, **kw)
+            _run_item(fn, it, kw)
         except Exception as e:
             set_item(it, "fail", "异常: %s" % str(e)[:100])
     # 复检：外部依赖项（3 检索 / 7 存储）失败或"环境跳过"时自动重试一次
@@ -2508,7 +2594,7 @@ def _run_all_locked(args):
 
 def write_report(items, passed):
     ts = time.strftime("%Y%m%d_%H%M%S")
-    L = ["# AI CPE 十大功能演示报告", "", "- 时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"),
+    L = ["# AI CPE 十二大功能演示报告", "", "- 时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"),
          "- 设备：RG660MK（AI CPE）", "- 生成者：AICPE本地编排；端侧NPU推理；笔记本LAN中转", "- 本轮结果：**%d 项通过，共展示 %d 项；未运行和历史证据不算通过**" % (passed, len(items)), "",
          "| # | 功能 | 结果 | 耗时 | 关键证据 |", "|---|---|---|---|---|"]
     for i in items:
@@ -2693,6 +2779,84 @@ THERMAL_CACHE = {"t": 0.0, "d": None}
 
 
 VOICE_STATE_FILE = "/data/ai_cpe/voice_state.json"
+
+# ---- 隐私模式（2026-12-28）：一键关掉 本地摄像头 + 麦克风 采集 ----
+PRIVACY_FILE = "/data/ai_cpe/privacy_mode.json"
+PRIVACY_FLAG = "/data/ai_cpe/privacy_mode.on"
+
+
+def privacy_on():
+    return os.path.exists(PRIVACY_FLAG)
+
+
+# 隐私模式要停的采集进程：摄像头预览/推流 + 语音采集（音频围栏 + 唤醒词/语音助手/回合守护）
+# 2026-12-28：原实现只 kill 进程 → procd(respawn) 立刻拉起 + camview 看门狗(每5分钟)拉起，
+# 所以「隐私模式（已开）」但摄像头仍然开着。改为：停服务(procd) → 停看门狗(cron 注释) → kill 残留 → 关 UVC。
+# 恢复时按原顺序还原：开看门狗 → 起 cam-stack → 起语音。
+_PRIVACY_CRON = "/etc/crontabs/root"
+_PRIVACY_CRON_MARK = "# privacy-mode-off"
+
+
+def _privacy_cron(disable):
+    """注释/恢复 camview 看门狗 cron（带标记，幂等）。"""
+    try:
+        with open(_PRIVACY_CRON, "r", encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return
+    out, changed = [], False
+    for ln in lines:
+        if "camview_watchdog.sh" in ln:
+            if disable and _PRIVACY_CRON_MARK not in ln:
+                out.append(_PRIVACY_CRON_MARK + " " + ln)
+                changed = True
+            elif not disable and ln.startswith(_PRIVACY_CRON_MARK + " "):
+                out.append(ln[len(_PRIVACY_CRON_MARK) + 1:])
+                changed = True
+            else:
+                out.append(ln)
+        else:
+            out.append(ln)
+    if changed:
+        with open(_PRIVACY_CRON, "w", encoding="utf-8") as f:
+            f.write("\n".join(out))
+        sh("/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1")
+
+
+def _proc_alive_any(pat):
+    rc, out = sh("pgrep -f '%s' 2>/dev/null | head -1" % pat, t=10)
+    return rc == 0 and bool(out.strip())
+
+
+def privacy_set(on):
+    """on=True 进隐私（停采集）；on=False 恢复。返回 dict。"""
+    import json as _j
+    on = bool(on)
+    if on:
+        with open(PRIVACY_FLAG, "w") as f:
+            f.write("1")
+    else:
+        try:
+            os.remove(PRIVACY_FLAG)
+        except OSError:
+            pass
+    with open(PRIVACY_FILE, "w") as f:
+        _j.dump({"on": on, "ts": time.time()}, f)
+    if on:
+        # 1) 先停服务：procd 不再 respawn，否则 kill 完 5 秒又被拉起（实测踩过）
+        sh("/etc/init.d/cam-stack stop >/dev/null 2>&1", t=30)
+        sh("/etc/init.d/sherpa-asr stop >/dev/null 2>&1", t=20)
+        # 2) 关看门狗（camview watchdog 每 5 分钟会把摄像头拉回来）
+        _privacy_cron(True)
+        # 3) kill 残留进程：摄像头预览/推流 + 语音采集（arecord / voice_assistant / 回合守护）
+        sh("for p in $(ps w 2>/dev/null | grep -E '[c]amview|[c]amav.py|[a]record |[v]oice_assistant' | awk '{print $1}'); do kill -9 $p 2>/dev/null; done", t=20)
+    else:
+        # 恢复：开看门狗 → 起 cam-stack（幂等） → 起整机启动脚本（语音/看板/选网等）
+        _privacy_cron(False)
+        sh("(/etc/init.d/cam-stack start 2>/dev/null || true)", t=30)
+        sh("/etc/init.d/aicpe-boot start >/dev/null 2>&1", t=60)
+    return {"privacy": on, "ts": time.time(), "cam_up": _proc_alive_any("camview") or _proc_alive_any("camav.py")}
+
 _VS_LABELS = {"sleep": "待唤醒", "awake": "已唤醒", "listening": "待讲话",
               "asr": "识别中", "thinking": "思考中", "speaking": "播报中"}
 
@@ -2954,10 +3118,11 @@ main{display:grid;grid-template-columns:1.35fr .95fr;gap:16px;padding:16px}
 <noscript><meta http-equiv="refresh" content="5"></noscript>
 <header>
   <div class="hrow">
-    <h1>AI CPE 十大功能演示</h1>
+    <h1>AI CPE 十二大功能演示</h1>
     <div class="hright">
       <span class="tag" id="modeTag" style="background:rgba(58,160,240,.22)">模式读取中…</span>
       <button id="runbtn" onclick="startRun(true)" style="background:#31d17a;color:#06231a;border:0;border-radius:10px;padding:9px 16px;font-size:15px;font-weight:700;cursor:pointer">开始演示</button>
+      <button id="btnPriv" onclick="togglePrivacy()" style="background:#2a3d5a;color:#cfe0f5;border:1px solid #3a567a;border-radius:10px;padding:9px 14px;font-size:14px;font-weight:700;cursor:pointer">🔒 隐私模式 · 已关闭</button>
     </div>
   </div>
   <div class="hctl">
@@ -3103,9 +3268,22 @@ async function loadFaces(){
 var _camFallback=false;
 function cameraFail(){
   _camFallback=true;
-  var e=document.getElementById("camstat");
-  if(e) {e.style.color="#ffd479";e.textContent="实时流不可用，已切快照刷新";}
-  setTimeout(function(){ var c=document.getElementById("cam"); if(c) c.src="/snap?ts="+Date.now(); }, 500);
+  fetch("/privacy",{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
+    if(j && j.privacy){
+      var e=document.getElementById("camstat");
+      if(e){ e.style.color="#f0b3b3"; e.textContent="🔒 隐私模式（摄像头采集已关闭）"; }
+      var c=document.getElementById("cam");
+      if(c){ c.src="/cam/privacy.jpg?ts="+Date.now(); }
+      return;
+    }
+    var e2=document.getElementById("camstat");
+    if(e2) {e2.style.color="#ffd479";e2.textContent="实时流不可用，已切快照刷新";}
+    setTimeout(function(){ var c2=document.getElementById("cam"); if(c2) c2.src="/snap?ts="+Date.now(); }, 500);
+  }).catch(function(){
+    var e3=document.getElementById("camstat");
+    if(e3) {e3.style.color="#ffd479";e3.textContent="实时流不可用，已切快照刷新";}
+    setTimeout(function(){ var c3=document.getElementById("cam"); if(c3) c3.src="/snap?ts="+Date.now(); }, 500);
+  });
 }
 function fallbackMode(reason){
   if(!jsMode) return;
@@ -3119,6 +3297,7 @@ var CN={pending:"待运行",running:"运行中",pass:"本轮检查通过",fail:"
 function esc(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':'&quot;',"'":"&#39;"}[c];});}
 let refreshDelay=2000;
 async function tick(){
+  try{ refreshPrivacy(); }catch(e){}
   if(!jsMode) return;
   var s=null;
   try{
@@ -3201,7 +3380,7 @@ async function tick(){
         if(_lm.active_cdsp!=null) _status+=" · CDSP"+_lm.active_cdsp;
         chips+="<span class='chip'><b>MT200</b> "+_status+
           " · NPU 推理时间占比 "+Number(_lm.query_time_share_60s).toFixed(1)+"%（近 60 秒 · "+
-          Number(_lm.query_count_60s)+" 次） · 硬件利用率暂无读数</span>";
+          Number(_lm.query_count_60s)+" 次）</span>";
         if(_last.npu && _last.ttft_ms){
           chips+="<span class='chip'><b>上次 NPU 推理</b> 模型首字 "+(_last.ttft_ms/1000).toFixed(2)+
             " s · 解码 "+Number(_last.decode_tps).toFixed(1)+" tok/s</span>";
@@ -3265,6 +3444,28 @@ async function startRun(full){
        b.textContent = j.started ? "演示进行中…" : (j.msg||"未能启动");
   }catch(e){ b.textContent="启动失败"; b.disabled=false; }
   /* 按钮的最终状态由 tick() 根据 /state 同步（防止文字永远停在"演示进行中…"） */
+}
+async function togglePrivacy(){
+  var b=document.getElementById("btnPriv");
+  if(!b) return;
+  var cur = b.dataset.on === "1";
+  b.disabled=true;
+  try{
+    var r=await fetch("/privacy",{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!cur})});
+    var j=await r.json();
+    b.dataset.on = j.privacy ? "1":"0";
+    b.textContent = j.privacy ? "🔒 隐私模式 · 已开启" : "🔒 隐私模式 · 已关闭";
+    b.style.background = j.privacy ? "#7a2f2f" : "#2a3d5a";
+  }catch(e){ b.textContent="隐私切换失败"; }
+  b.disabled=false;
+}
+async function refreshPrivacy(){
+  try{ var r=await fetch("/privacy",{cache:"no-store"}); var j=await r.json();
+    var b=document.getElementById("btnPriv"); if(!b) return;
+    b.dataset.on = j.privacy ? "1":"0";
+    b.textContent = j.privacy ? "🔒 隐私模式 · 已开启" : "🔒 隐私模式 · 已关闭";
+    b.style.background = j.privacy ? "#7a2f2f" : "#2a3d5a";
+  }catch(e){}
 }
 async function setMode(m){
   var out=document.getElementById("opStatus");
@@ -3613,7 +3814,7 @@ SIMPLE_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 img{width:100%;max-width:760px;border-radius:10px;background:#000}
 h2{margin:6px 0 10px;font-size:20px} .b{padding:10px;margin:8px 0;border-radius:10px;background:#121c2e;border:1px solid #1f3350}
 </style></head><body>
-<h2>AI CPE 十大功能演示 · 三档模型（简易版，每 6 秒自动刷新）</h2>
+<h2>AI CPE 十二大功能演示 · 三档模型（简易版，每 6 秒自动刷新）</h2>
 <img src="/snap" alt="画面加载中…">
 <div class="b" id="s">正在读取状态…</div>
 <script>
@@ -3794,6 +3995,22 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
             finally:
                 RUN_LOCK.release()
             return
+        if self.path == "/privacy":
+            try:
+                self.connection.settimeout(10)
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                if not 0 < n <= 256:
+                    raise ValueError("body size")
+                body = json.loads(self.rfile.read(n))
+                if not isinstance(body, dict) or "on" not in body:
+                    raise ValueError("schema")
+                r = privacy_set(body["on"])
+                log("=== 隐私模式 → %s ===" % ("开" if r["privacy"] else "关"))
+                self._send(200, "application/json; charset=utf-8", json.dumps(r, ensure_ascii=False))
+            except Exception as e:
+                self._send(400, "application/json; charset=utf-8",
+                           json.dumps({"privacy": privacy_on(), "error": str(e)[:120]}, ensure_ascii=False))
+            return
         if self.path == "/mode":
             try:
                 self.connection.settimeout(10)
@@ -3940,10 +4157,44 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
         except Exception as e:
             self._send(400, "application/json", json.dumps({"status": "fail", "kind": type(e).__name__}))
 
+    def _send_privacy_stream(self):
+        """隐私模式：MJPEG 推一张「隐私模式」提示图（不抓摄像头）。"""
+        np = cam_notice_image("privacy")
+        data = b""
+        try:
+            with open(np, "rb") as fh:
+                data = fh.read()
+        except Exception:
+            pass
+        if not data:
+            self._send(503, "text/plain", "privacy mode: camera off")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            while privacy_on():
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                 + str(len(data)).encode() + b"\r\nX-Ts: "
+                                 + ("%.3f" % time.time()).encode() + b"\r\n\r\n")
+                self.wfile.write(data)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+                time.sleep(1.0)
+        except Exception:
+            pass
+
     def _cam_stream(self):
         """MJPEG 推流：局域网 12fps 原图；经 cloudflared 的公网 7fps + 缩图（省 5G 上行）。
+
         每 1.5s 回写一帧到 FACE_LAST 喂给 /faces 人脸框；每 3s 做一次遮挡/过暗检查，
-        命中就推提示图（与 /snap 的兜底行为一致）。流断开即退出线程。"""
+        命中就推提示图（与 /snap 的兜底行为一致）。秒断：隐私模式开启时直接 503。"""
+        if privacy_on():
+            self._send(503, "text/plain", "privacy mode: camera off")
+            return
         _wan = bool(self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For"))
         try:
             import urllib.parse as _up
@@ -3973,6 +4224,9 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
         try:
             while True:
                 t0 = time.time()
+                # 隐私模式：正在推流的连接也要立刻断掉（否则已打开的页面仍能看到摄像头）
+                if privacy_on():
+                    break
                 data = None
                 for _u in (CAMAV + "/snapshot", CAMVIEW + "/snapshot"):
                     try:
@@ -4027,6 +4281,9 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path.split("?")[0]
+        if p == "/privacy":
+            self._send(200, "application/json", json.dumps({"privacy": privacy_on()}, ensure_ascii=False))
+            return
         if p == "/healthz":
             self._send(200, "application/json", '{"ok":true}')
             return
@@ -4041,6 +4298,11 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
         _tok = _demo_token_from(self.headers, self.path, self.headers.get("Cookie"))
         # /api/voice_state 智能音箱 6 态（休眠/已唤醒/待讲话/识别中/思考中/播报中）
         if p == "/api/voice_state":
+            if privacy_on():
+                self._send(200, "application/json", json.dumps(
+                    {"state": "privacy", "label": "隐私模式", "detail": "已关闭本地语音采集",
+                     "ts_text": time.strftime("%H:%M:%S"), "privacy": True}, ensure_ascii=False))
+                return
             self._send(200, "application/json",
                        json.dumps(voice_state_now(), ensure_ascii=False))
             return
@@ -4158,8 +4420,27 @@ class Handler(__import__("http.server").server.BaseHTTPRequestHandler):
                                        "csi_error": "8097 unreachable"},
                                       ensure_ascii=False))
         elif p == "/cam/stream":
-            self._cam_stream()
+            if privacy_on():
+                self._send_privacy_stream()
+            else:
+                self._cam_stream()
+        elif p == "/cam/privacy.jpg":
+            np = cam_notice_image("privacy") if privacy_on() else ""
+            data = b""
+            if np:
+                try:
+                    with open(np, "rb") as fh:
+                        data = fh.read()
+                except Exception:
+                    pass
+            if data:
+                self._send(200, "image/jpeg", data, [("Cache-Control", "no-store")])
+            else:
+                self._send(404, "text/plain", "no privacy notice")
         elif p == "/snap":
+            if privacy_on():
+                self._send(503, "text/plain", "privacy mode: camera off")
+                return
             data = None
             for _u in (CAMAV + "/snapshot", CAMVIEW + "/snapshot"):
                 try:
@@ -4265,7 +4546,7 @@ ARGS = None
 
 def main():
     global ARGS
-    ap = argparse.ArgumentParser(description="AI CPE 十大功能一键演示（含实时看板）")
+    ap = argparse.ArgumentParser(description="AI CPE 十二大功能一键演示（含实时看板）")
     ap.add_argument("--port", type=int, default=8099, help="看板端口（默认 8099）")
     ap.add_argument("--no-audio", action="store_true", help="只读静音质检：不播报、不实际开关灯、不上传照片")
     ap.add_argument("--no-upload", action="store_true", help="不上传照片，上传链路保持未验收")

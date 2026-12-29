@@ -1,11 +1,8 @@
 #!/bin/sh
-# KWS 常驻服务守护（每分钟由 cron 调用；不碰其他服务）
-# 用 [k]ws_server 写法避免 pgrep -f 自匹配（脚本自身命令行也含 kws_server）
-if pgrep -f "[k]ws_server /data/ai_cpe/sherpa-onnx/model" >/dev/null 2>&1; then
-  exit 0
-fi
-# 清理残留 socket
-rm -f /tmp/kws.sock 2>/dev/null
-nohup /data/ai_cpe/glibc/ld-linux-aarch64.so.1 --library-path /data/ai_cpe/glibc \
-  /data/ai_cpe/sherpa-onnx/bin/kws_server /data/ai_cpe/sherpa-onnx/model /tmp/kws.sock \
-  >> /data/ai_cpe/logs/kws_server.log 2>&1 &
+# 2026-12-29：停用该看护。
+# 原因：kws_server 加载的是旧英文模型 /data/ai_cpe/sherpa-onnx/model（epoch-12），
+# 而生产唤醒已切到 streaming/ 的中文 zipformer（wake_worker，epoch-13）。
+# 两套并存白占 ~30MB RSS（整机可用内存仅 ~220MB、无 swap，持续 lowmem）。
+# 生产唤醒走 wake_worker，不依赖本进程；wake_shadow 对 kws.sock 有 try/except 兜底。
+# 保留脚本做归档，若真需要旧路径：还原 kws_watchdog.sh.bak_20261229_oldkws。
+exit 0

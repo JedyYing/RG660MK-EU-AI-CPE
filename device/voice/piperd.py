@@ -45,6 +45,13 @@ else:
     GAP_SEC = "0.100"
 TMP_DIR = "/tmp/piperd"
 
+# 2026-12-29：piperd 改为「按需启动 + 空闲自杀」。
+# 之前被 cron 看护常驻，白占 ~88MB RSS（整机可用仅 ~220MB、无 swap，持续 lowmem）。
+# 现在：只有 mimo 失败走到 piper 兜底时，local_tts 才把它拉起来；
+# 空闲 IDLE_EXIT_S 秒没请求，自己退出，把内存还回去。
+IDLE_EXIT_S = int(os.environ.get("PIPERD_IDLE_EXIT_S", "600"))
+_LAST_USE = time.time()
+
 
 class PiperResident:
     def __init__(self):
@@ -95,12 +102,51 @@ class PiperResident:
             pass
         return self.ready, self.load_s
 
+    def restart(self):
+        """自愈：杀掉僵死的 piper 子进程并重新 start()。返回 (ok, load_s)。
+
+        2026-12-29 新增。原来子进程死了没人管，HTTP 层只能如实回 500，
+        调用方(local_tts)再往下兜到很慢的 sherpa。这里就地拉起来。
+        """
+        try:
+            self.ready = False
+            if self.proc is not None:
+                try:
+                    if self.proc.poll() is None:
+                        self.proc.kill()
+                except Exception:
+                    pass
+                try:
+                    self.proc.wait(timeout=3)
+                except Exception:
+                    pass
+            self.proc = None
+            ok, load_s = self.start()
+            print("[piperd] 自愈重启 piper 子进程: ok=%s load=%.2fs" % (ok, load_s),
+                  flush=True)
+            return ok, load_s
+        except Exception as e:
+            print("[piperd] 自愈重启失败: %s: %s" % (type(e).__name__, str(e)[:100]),
+                  flush=True)
+            return False, 0.0
+
     def synth(self, text, out_path=None):
-        """返回 (ok, out_path, elapsed_ms)。"""
+        """返回 (ok, out_path, elapsed_ms)。
+
+        2026-12-29：常驻 piper 子进程死掉时（proc.poll() 非 None / 未 ready），
+        旧实现直接 return False -> HTTP 500 "synth failed"，服务活着但干不了活。
+        现在先尝试自愈：重新 start() 一次再合成；仍失败才如实返回。
+        """
         if not self.ready or self.proc is None or self.proc.poll() is not None:
-            return False, None, 0
+            okp, load_s = self.restart()
+            if not okp:
+                return False, None, 0
 
         with self.lock:
+            if self.proc is None or self.proc.poll() is not None or not self.ready:
+                okp, load_s = self.restart()
+                if not okp:
+                    return False, None, 0
             self.seq += 1
             if out_path is None:
                 out_path = os.path.join(
@@ -166,6 +212,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             out = body.get("out")
             ok, path, ms = PIPER.synth(text, out)
+            try:
+                global _LAST_USE
+                _LAST_USE = time.time()
+            except Exception:
+                pass
             if not ok:
                 self._json(500, {"ok": False, "error": "synth failed"})
                 return
@@ -184,6 +235,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
 
+def _idle_watcher():
+    """空闲 IDLE_EXIT_S 秒没 /tts 请求 → 自己退出，把 ~88MB 内存还回系统。"""
+    while True:
+        time.sleep(15)
+        try:
+            if time.time() - _LAST_USE > IDLE_EXIT_S:
+                print("[piperd] 空闲 %ds，自动退出释放内存" % IDLE_EXIT_S, flush=True)
+                try:
+                    if PIPER.proc is not None and PIPER.proc.poll() is None:
+                        PIPER.proc.kill()
+                except Exception:
+                    pass
+                os._exit(0)
+        except Exception:
+            pass
+
+
 def main():
     print("[piperd] 启动 Piper 常驻进程…", flush=True)
     ok, load_s = PIPER.start()
@@ -192,6 +260,7 @@ def main():
         return 1
     print("[piperd] 就绪，加载 %.2fs，length_scale %.4f" % (load_s, LENGTH_SCALE), flush=True)
     print("[piperd] 监听 127.0.0.1:%d" % PORT, flush=True)
+    threading.Thread(target=_idle_watcher, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 
