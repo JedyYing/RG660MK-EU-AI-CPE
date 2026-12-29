@@ -409,6 +409,8 @@ class Fusion:
                 st["csi_state"] = self.last_csi_state or raw_state
                 st["csi_hold"] = True
                 st["csi_reason"] = "hold(%.0fs):%s" % (hold_age, raw_reason or raw_state)
+                print("[fusion] CSI hold %.0fs (%s) → keep present=%s" % (
+                    hold_age, raw_reason or raw_state, self.last_csi_present), flush=True)
                 csi = dict(csi, present=self.last_csi_present,
                            activity=bool(self.last_csi_present),
                            state=self.last_csi_state or raw_state)
