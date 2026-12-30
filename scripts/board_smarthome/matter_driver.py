@@ -12,6 +12,7 @@
 前提：仓库 artifacts/matter-v1.6.0.0-rg660/chip-tool 已放到 CHIP_TOOL（本设备交叉编译版，静态链接），
 且在 config.json 里配置了已配网（commissioned）的 node_id。
 """
+import tempfile
 import json, os, re, shutil, signal, subprocess, threading, time, fcntl
 
 CHIP_TOOL = os.environ.get("CHIP_TOOL", "/data/ai_cpe/matter/bin/chip-tool")
@@ -39,7 +40,7 @@ class MatterDriver:
         self._blocked_until = 0.0
         self._last_state = None
         self._last_diag = None      # 最近一次根因诊断（供 agent 失败分支带出）
-        self._backoff_healthy = True  # 冷却期是否可直返旧样本
+        self._generation = None
         self._last_read_ts = 0.0
         os.makedirs(KVS_DIR, exist_ok=True)
 
@@ -50,6 +51,7 @@ class MatterDriver:
         tmo = float(timeout or self.timeout)
         out = ""
         lockf = None
+        stage = "控制锁"
         try:
             lockf = open(CHIP_LOCK, "a+")
             # 等锁单独计时：排队时间不能吃掉命令本身的超时预算（2026-11-20）
@@ -63,7 +65,9 @@ class MatterDriver:
                     if time.time() >= lock_deadline:
                         return 124, "等待跨进程 Matter 控制锁超时（%.0fs）" % lock_wait
                     time.sleep(0.1)
+            stage = "KVS 恢复"
             self._restore()
+            stage = "chip-tool 启动"
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, cwd="/data/ai_cpe/matter", start_new_session=True)
@@ -92,13 +96,12 @@ class MatterDriver:
                         break
                     time.sleep(0.1)
                 out += "\nchip-tool 超时（%ss，已杀进程组）" % tmo
-        except OSError as e:
-            rc, out = 127, "chip-tool 不可用: %s" % e
-        finally:
-            try:
+            if rc == 0:
+                stage = "KVS 保存"
                 self._persist()
-            except Exception:
-                pass
+        except OSError as e:
+            rc, out = 127, "Matter %s失败: %s" % (stage, e)
+        finally:
             if lockf:
                 try:
                     fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
@@ -107,31 +110,55 @@ class MatterDriver:
                     pass
         return rc, out or ""
 
-    # ---- 持久化（/tmp 是 tmpfs，重启即丢）----
+    @staticmethod
+    def _atomic_copy(src, dst):
+        # Never truncate the last good copy, even on ENOSPC or interrupted writes.
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(dst), delete=False) as tmp:
+            name = tmp.name
+            try:
+                with open(src, "rb") as source:
+                    shutil.copyfileobj(source, tmp)
+                tmp.flush()
+                if not tmp.tell():
+                    raise OSError("empty KVS file: " + os.path.basename(src))
+                os.fsync(tmp.fileno())
+                tmp.close()
+                os.replace(name, dst)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
+
     def _restore(self):
         for n in KVS_FILES:
             src = os.path.join(KVS_DIR, n)
-            if os.path.exists(src) and os.path.getsize(src) > 0:
-                try:
-                    shutil.copyfile(src, os.path.join("/tmp", n))
-                except OSError:
-                    pass
+            if os.path.exists(src):
+                self._atomic_copy(src, os.path.join("/tmp", n))
+            elif n == "chip_tool_config.ini":
+                raise FileNotFoundError(src)
 
     def _persist(self):
-        try:
-            os.makedirs(KVS_DIR, exist_ok=True)
-        except OSError:
-            pass
         for n in KVS_FILES:
             src = os.path.join("/tmp", n)
-            if os.path.exists(src):
-                try:
-                    shutil.copyfile(src, os.path.join(KVS_DIR, n))
-                except OSError:
-                    pass
+            if os.path.exists(src) or n == "chip_tool_config.ini":
+                self._atomic_copy(src, os.path.join(KVS_DIR, n))
 
     def available(self):
-        return os.path.exists(CHIP_TOOL) and bool(self.node_id)
+        """chip-tool 在 + node_id 配了 + **实际探测能读到灯**。
+
+        2026-12-19：原实现只判文件和 node_id，恒 True —— 而实测 KVS 虽报
+        has_n/r/m=True，chip-tool 仍报 PersistentStorageOpCertStore
+        "Incorrect state"（存储损坏，凭据不可用）。结果 auto 永远选 Matter，
+        MQTT 兜底轮不到，演示第 5 项长期「控制面超时」。
+        改为真实探测：起一次 chip-tool 读属性，成功才算可用；结果缓存 300s。
+        """
+        if not (os.path.exists(CHIP_TOOL) and bool(self.node_id)):
+            return False
+        now = time.time()
+        cached = getattr(self, "_avail_cache", None)
+        if cached and self._generation == self._network_generation() and 0 <= now - cached[0] < 300:
+            return cached[1]
+        # 选驱动时的真实读数可直接供紧随其后的状态请求使用。
+        return not self.get_state(force=True).get("error")
 
     # ── 2026-12-14 修正：原正则 `^f/\d+/(n|r|m)/(\d+)$` 与实际 KVS 键格式不符，
     #    实测零命中 → present 恒为 False → 每次都误报「凭据丢失，需重配网」。
@@ -245,36 +272,41 @@ class MatterDriver:
 
     # ---------------- 接口 ----------------
     def get_state(self, force=False):
-        if not self.available():
+        if not self.node_id or not os.path.exists(CHIP_TOOL):
             st = self._base_state()
             st["error"] = "Matter 未配置/控制器缺失"
             return st
         with self._lock:
-            now = time.time()
-            # 2026-12-13：冷却期只在「冷却起点时灯端确实有响应」时才允许直返，
-            # 否则会把「凭据丢失/超时」期间的旧样本当实时状态回给看板（假数据源）。
-            if (not force and now < self._blocked_until and self._last_state
-                    and self._backoff_healthy):
-                # 冷却期直接返回上次结果，不再启动 chip-tool
-                return dict(self._last_state)
-            # 成功状态短缓存：轮次之间状态刚读过，避免重复 4.5s CASE；
-            # 写命令的回读走 _read_state_locked，不经过这里。
-            if (not force and self._last_state and not self._last_state.get("error")
-                    and now - self._last_read_ts < STATE_CACHE_TTL):
-                cached = dict(self._last_state)
-                cached["cache_age_s"] = round(now - self._last_read_ts, 1)
-                return cached
+            now = time.monotonic()
+            # 断连、恢复后重新读。失败退避期间只返回错误，绝不回放旧成功。
+            if not force and self._last_state and self._generation == self._network_generation():
+                age = now - self._last_read_ts
+                valid = (now < self._blocked_until if self._last_state.get("error")
+                         else age < STATE_CACHE_TTL)
+                if valid:
+                    return dict(self._last_state, cache_age_s=round(age, 1))
+            self._generation = self._network_generation()
             st = self._read_state_locked()
-            self._last_read_ts = time.time()
-            self._last_state = st
-            if st.get("error"):
-                self._blocked_until = now + FAIL_BACKOFF
-                self._backoff_healthy = False
-            else:
-                self._blocked_until = 0.0
-                self._backoff_healthy = True
+            self._remember(st)
             self._save(st)
             return st
+
+    @staticmethod
+    def _network_generation():
+        try:
+            return os.stat("/tmp/bulb_state").st_mtime_ns
+        except OSError:
+            return None
+
+    def _remember(self, st):
+        self._last_read_ts = time.monotonic()
+        self._last_state = dict(st)
+        if st.get("error"):
+            self._blocked_until = self._last_read_ts + FAIL_BACKOFF
+            self._avail_cache = None
+        else:
+            self._blocked_until = 0.0
+            self._avail_cache = (time.time(), True)
 
     def set_power(self, action, brightness=None):
         if not self.node_id:
@@ -284,7 +316,7 @@ class MatterDriver:
             raise ValueError("action 必须是 on/off/toggle")
         want = {"on": "on", "off": "off"}.get(act)   # toggle 不预设目标，禁止补发
         with self._lock:
-            # 写操作本身重试一次：只对明确的 on/off 补发，toggle 绝不补发
+            self._generation = self._network_generation()
             rc, out = self._chip("onoff", act, self.node_id, self.endpoint,
                                  timeout=min(self.timeout, WRITE_TIMEOUT))
             st = self._read_state_locked()
@@ -303,16 +335,13 @@ class MatterDriver:
                 (want and st.get("power") == want) or (act == "toggle" and st.get("power") in ("on", "off")))
             if ok:
                 st["raw"] = "readback-ok" if rc == 0 else "readback-ok-after-command-error"
-                self._blocked_until = 0.0
             else:
                 st["error"] = st.get("error") or ("回读未收敛：期望 %s，实际 %s" % (want, st.get("power")))
-                self._blocked_until = time.time() + FAIL_BACKOFF
             st["last_cmd"] = act
             st["last_rc"] = rc
             st["last_out"] = (out or "").strip()[-240:]
             st["driver"] = self.name
-            self._last_state = st
-            self._last_read_ts = time.time()
+            self._remember(st)
             self._save(st)
             return st
 
@@ -321,6 +350,8 @@ class MatterDriver:
             old = {}
             if os.path.exists(self.state_file):
                 old = json.load(open(self.state_file, encoding="utf-8"))
+            for key in ("error", "diag", "raw", "cache_age_s"):
+                old.pop(key, None)
             old.update(st)
             open(self.state_file, "w", encoding="utf-8").write(json.dumps(old, ensure_ascii=False))
         except OSError:

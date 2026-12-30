@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+START=98
+USE_PROCD=1
+start_service() {
+    procd_open_instance
+    procd_set_param command /data/ai_cpe/tools/bulb_watch.sh --loop
+    procd_set_param respawn 300 10 0
+    procd_close_instance
+}
