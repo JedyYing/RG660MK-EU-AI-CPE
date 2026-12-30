@@ -6,7 +6,7 @@
 不转发任意 URL / 工具参数；不写入任何凭据。
 """
 import json
-from hot import Dialog
+from guarded_hot import Dialog, EmptyAnswer
 from collections import deque
 import threading
 import time
@@ -26,21 +26,27 @@ CPU = dict(id='mt200-cpu', label='MT200 · Qwen3-8B（Ollama CPU 回退）',
            url='http://127.0.0.1:18090/v1/chat/completions',
            transport='CPE → 18091 → ADB → MT200 Ollama', ollama=True)
 LAST_OK = {'t': 0, 'upstream': ''}
-import shlex
+import uuid
 from pathlib import Path
 
-SCRIPT = Path(__file__).with_name('mt200_genie.py').read_text()
-SSH = ['ssh','-T','-oBatchMode=yes','-oConnectTimeout=3','-oServerAliveInterval=5',
-       '-oServerAliveCountMax=3','mt200','ulimit -c 0 && exec python3 -c '+shlex.quote(SCRIPT)]
-cooldown = 0
+# Probe only when no resident session exists. Never invoke the single-shot CLI.
+SSH = ['ssh','-T','-oBatchMode=yes','-oConnectTimeout=3','mt200']
+CHECK = """set -e
+boot=$(cat /proc/sys/kernel/random/boot_id)
+mem=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
+if pgrep -x 'dialog-stream|genie-t2t-run' >/dev/null; then busy=1
+else test "$?" = 1; busy=0; fi
+echo "$boot $mem $busy"
+"""
+STATE = Path(__file__).resolve().parent / '.mt200-starts'
+reason = 'starting'
+board_boot = None
 health = (None, [])
 dialog = None
 loading = False
-retry_at = 0
 last_init = None
-PREFERENCE = Path(__file__).with_name("mt200-device")
+PREFERENCE = Path(__file__).with_name("mt200-guard-device")
 preferred = None
-failed_device = None
 
 def preference():
     try:
@@ -56,41 +62,49 @@ queries = deque(maxlen=500)
 def resident():
     return active_device() is not None
 
-def release():
-    global dialog
-    if dialog is not None:
-        dialog.close()
-        dialog = None
+def trip(cause):
+    global dialog, reason, health
+    reason = cause
+    health = (None, [])
+    LAST_OK.update(t=0, upstream='', metrics=None)
+    old, dialog = dialog, None
+    print(time.strftime('%F %T'), 'MT200 NPU paused', cause, board_boot,
+          file=sys.stderr, flush=True)
+    if old is not None:
+        old.close()
 
-def warm():
-    """Hold one set of weights. Switch only while idle, never once per token."""
-    global dialog, loading, retry_at, last_init, preferred, failed_device
-    target = preference()
-    changed = preferred != target
-    if not changed and (resident() or time.monotonic() < retry_at):
+def snapshot():
+    boot, mem, busy = subprocess.check_output(
+        SSH+[CHECK], timeout=6, text=True, stderr=subprocess.DEVNULL).split()
+    if busy not in ('0','1'):
+        raise ValueError('invalid process status')
+    return str(uuid.UUID(boot)), int(mem), busy == '1'
+
+def marker(boot):
+    return STATE / str(uuid.UUID(boot))
+
+def warm(boot):
+    """Reserve one launch per MT200 boot, even across gateway restarts."""
+    global dialog, loading, last_init, preferred, reason
+    if dialog is not None:
+        return
+    preferred = preference()
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    try:
+        with marker(boot).open('x') as record:
+            record.write(time.strftime('%F %T') + ' CDSP%d' % preferred)
+    except FileExistsError:
+        reason = 'boot_locked'
         return
     loading = True
+    reason = 'loading'
+    started = time.monotonic()
     try:
-        if changed:
-            preferred, failed_device = target, None
-        elif dialog is not None:
-            failed_device = dialog.device
-        release()
-        LAST_OK.update(t=0,upstream='',metrics=None)
-        first = 1-target if target == failed_device else target
-        for device in (first, 1-first):
-            started = time.monotonic()
-            try:
-                candidate = Dialog(device)
-            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                print("CDSP%d preload failed:" % device,type(exc).__name__,file=sys.stderr)
-                continue
-            dialog = candidate
-            last_init = round(time.monotonic()-started,3)
-            failed_device = None
-            retry_at = 0
-            return
-        retry_at = time.monotonic()+90
+        dialog = Dialog(preferred, boot)
+        last_init = round(time.monotonic()-started,3)
+        reason = 'resident'
+    except Exception as exc:
+        trip('preload_failed_' + type(exc).__name__)
     finally:
         loading = False
 
@@ -116,63 +130,80 @@ def restore_ports():
         if ("tcp:%s " % src) not in ports:
             subprocess.run(adb+["forward","--no-rebind","tcp:%d"%src,"tcp:%d"%dst],timeout=3,check=True)
 
-def probe():
+def publish(npu=False, cpu=False):
     global health
+    health = (NPU if npu else CPU if cpu else None, [
+        dict(id=u['id'], label=u['label'], up=ok)
+        for u,ok in ((NPU,npu),(CPU,cpu))])
+
+def inspect_idle():
+    global board_boot, reason
+    if resident():
+        publish(npu=True)
+        return
+    if dialog is not None:
+        trip('resident_exit')
+    publish()
+    boot, mem, busy = snapshot()
+    if boot != board_boot:
+        board_boot, reason = boot, 'checking'
+    if busy or mem <= 7000000:
+        reason = 'other_session' if busy else 'low_memory'
+        return
+    if marker(boot).exists():
+        if not reason.startswith(('preload_failed','query_failed','resident_exit')):
+            reason = 'boot_locked'
+        publish(cpu=any(m['name'].split(':')[0]=='q3.gguf' for m in ollama('tags')))
+        return
+    try:
+        if any(m['size'] > 3000000000 for m in ollama('ps')):
+            reason = 'cpu_loaded'
+            return
+    except (OSError, ValueError, KeyError):
+        # Ollama is optional. Memory and process checks still apply.
+        pass
+    warm(boot)
+    publish(npu=resident())
+
+def probe():
+    global reason
     while True:
         try:
             restore_ports()
         except Exception:
             pass
-        try:
-            cpu = any(m['name'].split(':')[0]=='q3.gguf' for m in ollama('tags'))
-        except Exception:
-            cpu = False
-        try:
-            npu = (time.monotonic() >= cooldown and
-                   subprocess.check_output(SSH+['--check'], timeout=6,
-                                           stderr=subprocess.DEVNULL).strip()==b'READY')
-            if npu and cpu and any(m['size']>3000000000 for m in ollama('ps')):
-                npu = False
-        except Exception:
-            npu = False
-        health = (NPU if npu else CPU if cpu else None, [
-            dict(id=u['id'], label=u['label'], up=ok) for u, ok in [(NPU,npu),(CPU,cpu)]])
         if LOCK.acquire(False):
             try:
-                if npu:
-                    warm()
-                elif cpu and not npu:
-                    release()
+                inspect_idle()
+            except Exception as exc:
+                reason = 'probe_failed_' + type(exc).__name__
+                publish(npu=resident())
             finally:
                 LOCK.release()
         time.sleep(5)
 
 def _pick(force=False):
     pick, rows = health
-    if pick is NPU and time.monotonic() < cooldown:
-        return (CPU if rows[1]['up'] else None), [dict(rows[0],up=False), rows[1]]
+    if (pick is NPU and not resident()) or (pick is CPU and dialog is not None):
+        return None, [dict(row,up=False) for row in rows]
     return pick, rows
 
 def infer(pick, data, progress=None):
-    global cooldown, retry_at, failed_device
-    if pick is NPU and resident():
-        try:
-            return NPU,dialog.completion(data,progress)
-        except Exception as exc:
-            print("Genie query:",type(exc).__name__,file=sys.stderr)
-            failed_device = dialog.device
-            release()
-            retry_at = 0
     if pick is NPU:
+        if not resident():
+            raise RuntimeError('NPU unavailable')
         try:
-            raw = subprocess.check_output(SSH, input=json.dumps(data).encode(), timeout=90)
-            result = json.loads(raw)
-            if not result['choices'][0]['message']['content'].strip():
-                raise RuntimeError('empty answer')
-            return NPU, result
+            return NPU, dialog.completion(data,progress)
+        except EmptyAnswer:
+            raise  # Frame consumed. Keep the model resident.
         except Exception as exc:
-            print('MT200 Genie:',type(exc).__name__,file=sys.stderr)
-            cooldown = time.monotonic()+120
+            trip('query_failed_' + type(exc).__name__)
+            raise
+    if pick is not CPU or dialog is not None:
+        raise RuntimeError('unsafe fallback')
+    boot, mem, busy = snapshot()
+    if busy or mem <= 7000000 or boot != board_boot or not marker(boot).exists():
+        raise RuntimeError('CPU fallback blocked')
     body = dict(data, model='q3.gguf', reasoning_effort='none', keep_alive=0)
     req = urllib.request.Request(CPU['url'], data=json.dumps(body).encode(),
                                  headers={'Content-Type':'application/json'})
@@ -239,7 +270,7 @@ class Handler(BaseHTTPRequestHandler):
         pick, rows = _pick(force=True)
         self.send_json(200, {
             'mode': 'local-model-gateway',
-            'busy': LOCK.locked(),
+            'busy': LOCK.locked(), 'npu_state': reason, 'guard_version': 1,
             'preferred_cdsp': preferred, 'active_cdsp': active_device(),
             'resident': resident(), 'loading': loading, 'init_seconds': last_init,
             'last_inference': LAST_OK.get('metrics'), **query_stats(),
@@ -323,5 +354,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    threading.Thread(target=probe,daemon=True).start()
-    ThreadingHTTPServer(('0.0.0.0', 18091), Handler).serve_forever()
+    with ThreadingHTTPServer(('0.0.0.0', 18091), Handler) as server:
+        threading.Thread(target=probe,daemon=True).start()
+        server.serve_forever()

@@ -8,7 +8,9 @@ class Test(unittest.TestCase):
         data = dict(model='q3.gguf', messages=[dict(role='user',content='你好')], max_tokens=32, stream=False)
         response = dict(model='deepseek-7b-npu',choices=[dict(message=dict(content='你好'))],
                         timings=dict(predicted_per_second=11.2))
-        with patch.object(g.subprocess,'check_output',return_value=json.dumps(response).encode()):
+        with patch.object(g,'dialog') as session:
+            session.p.poll.return_value=None
+            session.completion.return_value=response
             pick,result=g.infer(g.NPU,data)
         self.assertIs(pick,g.NPU)
         result['meta']=g._meta_for(pick,result)
@@ -17,10 +19,11 @@ class Test(unittest.TestCase):
             text,meta=board.chat_meta(data['messages'])
             self.assertEqual(meta['inference']['decode_tps'],11.2)
             self.assertEqual(meta['model'],'deepseek-7b-npu')
-        with patch.object(g.subprocess,'check_output',side_effect=OSError),patch.object(g.OPENER,'open',return_value=io.BytesIO(b'{"model":"q3.gguf"}')):
-            pick,result=g.infer(g.NPU,data)
-            self.assertIs(pick,g.CPU)
-            self.assertFalse(g._meta_for(pick,result)['npu'])
+        with patch.object(g,'dialog',None), patch.object(g.subprocess,'check_output') as cli:
+            with self.assertRaises(RuntimeError):
+                g.infer(g.NPU,data)
+            cli.assert_not_called()
+        self.assertFalse(g._meta_for(g.CPU,{'model':'q3.gguf'})['npu'])
     def test_ui(self):
         for upstream, expected in [('mt200-npu','DeepSeek-7B'),('mt200-cpu','Qwen3-8B'),('none','离线')]:
             with patch.object(board,'get_mode',return_value='mt200-local'),patch.object(board,'local_endpoint',return_value=''),patch.object(board,'gateway_status',return_value=dict(upstream_id=upstream,upstream='test')):

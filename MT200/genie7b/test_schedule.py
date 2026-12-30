@@ -1,41 +1,45 @@
+import tempfile
 import unittest
-from unittest.mock import patch,Mock
+import uuid
+from pathlib import Path
+from unittest.mock import patch
 import lan_gateway as gw
 
-def fake(index):
-    d=Mock(device=index)
-    d.p.poll.return_value=None
-    return d
 
 class Schedule(unittest.TestCase):
     def setUp(self):
-        gw.preferred=gw.dialog=gw.failed_device=None
-        gw.retry_at=0
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.boot = str(uuid.uuid4())
+        state = patch.multiple(gw, STATE=Path(tmp.name), dialog=None,
+                               preferred=None, reason='starting', health=(None, []),
+                               LAST_OK={}, board_boot=None, last_init=None)
+        state.start()
+        self.addCleanup(state.stop)
 
-    def tearDown(self):
-        gw.release()
+    @patch.object(gw, 'preference', return_value=0)
+    @patch.object(gw, 'Dialog', side_effect=RuntimeError('0 unavailable'))
+    def test_no_second_device_on_failed_load(self, start, pref):
+        gw.warm(self.boot)
+        gw.warm(self.boot)
+        start.assert_called_once_with(0, self.boot)
+        self.assertIsNone(gw.active_device())
 
-    @patch.object(gw,'preference',return_value=0)
-    @patch.object(gw,'Dialog',side_effect=[RuntimeError('0 unavailable'),fake(1)])
-    def test_second_on_failed_load(self,start,pref):
-        gw.warm()
-        gw.warm()
-        self.assertEqual(start.call_count,2)
-        self.assertEqual(gw.active_device(),1)
+    @patch.object(gw, 'preference', side_effect=[0, 1])
+    @patch.object(gw, 'Dialog')
+    def test_no_switch_while_resident(self, start, pref):
+        gw.warm(self.boot)
+        gw.warm(self.boot)
+        start.assert_called_once_with(0, self.boot)
+        start.return_value.close.assert_not_called()
 
-    @patch.object(gw,'preference',side_effect=[0,1])
-    @patch.object(gw,'Dialog',side_effect=fake)
-    def test_releases_before_switch(self,start,pref):
-        gw.warm()
-        first=gw.dialog
-        gw.warm()
-        first.close.assert_called_once()
-        self.assertEqual(gw.active_device(),1)
-
-    @patch.object(gw,'preference',return_value=0)
-    @patch.object(gw,'Dialog',side_effect=fake)
-    def test_worker_exit(self,start,pref):
-        gw.warm()
-        gw.dialog.p.poll.return_value=1
-        gw.warm()
-        self.assertEqual(gw.active_device(),1)
+    @patch.object(gw, 'Dialog')
+    def test_worker_exit_disables_route(self, start):
+        gw.warm(self.boot)
+        gw.publish(npu=True)
+        start.return_value.p.poll.return_value = 1
+        self.assertIsNone(gw._pick()[0])
+        with patch.object(gw, 'snapshot', return_value=(self.boot, 3000000, False)):
+            gw.inspect_idle()
+        start.return_value.close.assert_called_once()
+        start.assert_called_once()
