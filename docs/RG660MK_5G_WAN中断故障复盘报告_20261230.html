@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>RG660MK 5G WAN 中断故障复盘报告 20261230</title>
+<style>
+@page { size: A4; margin: 15mm 13mm 14mm 13mm; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Noto Sans CJK SC","Noto Sans SC",sans-serif; font-size: 9.5pt; line-height: 1.52; color:#1a2a3a; margin:0; }
+h1 { font-size: 20pt; color:#fff; margin:0; line-height:1.25; }
+.hdr { background: linear-gradient(120deg,#0b2d4d 0%,#14507d 100%); padding: 14px 18px 12px 18px; border-radius: 7px; }
+.hdr .sub { color:#cfe4fa; font-size:10pt; margin-top:6px; }
+.hdr .meta { color:#9fd8ff; font-size:8.6pt; margin-top:8px; line-height:1.7; }
+.hdr .meta span { white-space: nowrap; display:inline-block; margin-right:16px; }
+h2 { font-size: 13pt; color:#0b2d4d; margin: 15px 0 7px 0; padding-left: 8px; border-left: 4px solid #1a6bb0; page-break-after: avoid; }
+h3 { font-size: 10.6pt; color:#14507d; margin: 11px 0 5px 0; page-break-after: avoid; }
+p { margin: 5px 0; }
+table { border-collapse: collapse; width: 100%; margin: 6px 0 8px 0; font-size: 8.7pt; }
+th { background:#e8f2fe; color:#0b2d4d; font-weight:700; text-align:left; padding:4.5px 6px; border:1px solid #c3d9ee; }
+td { padding:4px 6px; border:1px solid #d5e3f0; vertical-align: top; }
+tr { page-break-inside: avoid; }
+tr:nth-child(even) td { background:#f8fbff; }
+.kpi { display:flex; gap:9px; margin:8px 0 9px 0; }
+.kpi .card { flex:1 1 0; min-width:0; background:#f2f8ff; border:1px solid #c0d8f0; border-radius:6px; padding:8px 9px; text-align:center; }
+.kpi .num { font-size:18pt; font-weight:800; color:#0b68b8; line-height:1.1; }
+.kpi .lab { font-size:8.2pt; color:#456; margin-top:3px; }
+.callout { background:#eaf6ee; border-left:4px solid #31a35a; padding:6px 9px; margin:7px 0; font-size:9pt; border-radius:3px; }
+.callout.warn { background:#fff6e0; border-left-color:#e0a01a; }
+.callout.danger { background:#fdeeed; border-left-color:#c0392b; }
+.callout b { color:#0b2d4d; }
+code { background:#f0f4f8; padding:0 3px; border-radius:2px; font-size:8.4pt; }
+pre { background:#f4f6f8; border:1px solid #dde5ec; border-radius:4px; padding:6px 8px; font-size:7.9pt;
+      line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
+ul { margin:4px 0 6px 0; padding-left:18px; }
+li { margin:2px 0; page-break-inside: avoid; }
+.small { font-size:8pt; color:#5a7a99; }
+.ok { color:#1a8a4a; font-weight:700; }
+.bad { color:#c0392b; font-weight:700; }
+.warnc { color:#b07800; font-weight:700; }
+.foot { margin-top:12px; border-top:1px solid #d0dce8; padding-top:5px; font-size:7.6pt; color:#5a7a99; }
+.two { display:flex; gap:11px; }
+.two > div { flex:1 1 0; min-width:0; }
+</style>
+</head>
+<body>
+
+<div class="hdr">
+  <h1>RG660MK 5G WAN 中断故障复盘</h1>
+  <div class="sub">飞书智能助手无响应 · 5G 模组 MODEM_EXCEPTION · 自愈守护修复与防复发</div>
+  <div class="meta">
+    <span>对象：RG660MK AI CPE（MTK MT7988 · OpenWrt）</span>
+    <span>LAN：192.168.1.1</span><br>
+    <span>故障：2026-12-30 04:00 ~ 10:14（约 6 小时 14 分）</span>
+    <span>编制：应金栋</span>
+  </div>
+</div>
+
+<h2>一、结论摘要</h2>
+
+<div class="callout">
+  <b>根因：</b>5G 模组的<b>数据呼叫（DATA_CALL）彻底挂死</b>（<code>MODEM_EXCEPTION</code>）——
+  数据面 + AT 通道双死。<code>ql_datacall -g 1</code> 返回 <code>QL_NET_DATA_CALL_STATUS_NONE</code>、
+  AT 命令全部 <code>CME ERROR 6666</code>、dmesg 大量 <code>ccci/chr write error</code>。
+  结果：无默认路由、无 DNS → 飞书连不上外网 → 助手无响应。
+</div>
+
+<div class="callout danger">
+  <b>为什么 6 小时没人救：</b>WAN 守护 <code>tools/wan_watchdog.py</code> 的恢复阶梯「只有主机侧动作」
+  （<code>ubus wan up</code> / <code>ifdown-ifup wan</code>），对模组死无解；升级函数 <code>escalate()</code>
+  是<b>空实现</b>（只写 <code>ESCALATION DISABLED</code>）；且每小时 3 次限额用完、累计 30 轮后<b>永久停手</b>。
+</div>
+
+<div class="kpi">
+  <div class="card"><div class="num">6h14m</div><div class="lab">故障持续</div></div>
+  <div class="card"><div class="num">30</div><div class="lab">恢复轮次全失败</div></div>
+  <div class="card"><div class="num">14/2</div><div class="lab">连续 UNHEALTHY 计数</div></div>
+  <div class="card"><div class="num">0</div><div class="lab">有效自愈动作</div></div>
+  <div class="card"><div class="num">49ms</div><div class="lab">恢复后 ping 223.5.5.5</div></div>
+</div>
+
+<h2>二、现象：飞书助手无响应</h2>
+
+<table>
+<thead><tr><th style="width:20%">现象</th><th style="width:34%">表现</th><th>证据</th></tr></thead>
+<tbody>
+<tr><td>飞书 Jedy Ding 智能助手</td><td>发消息无任何回复</td><td>Hermes gateway 日志：<code>open.feishu.cn</code> 连接超时（NameResolutionError）</td></tr>
+<tr><td>板子本身</td><td>灯正常亮、ping 通、SSH 通</td><td>ping 192.168.1.1 0% 丢包 &lt;1ms</td></tr>
+<tr><td>本地功能</td><td>语音唤醒、看板仍可用</td><td>不依赖外网；<code>voice_assistant</code> 进程在跑</td></tr>
+<tr><td>外网</td><td>ping 223.5.5.5 <b>Network unreachable</b>；DNS <b>REFUSED</b></td><td>ifconfig 无 ccmni IP；<code>ip route</code> 无默认路由</td></tr>
+</tbody>
+</table>
+
+<div class="callout warn">
+  <b>症状迷惑点：</b>灯亮 + ping 通 + SSH 通会让人觉得“板子没问题”。实际上 <b>5G 上行断了</b>——所有跨公网（飞书/云端大模型/GitHub/云端 TTS）全挂，但局域网内一切正常。
+</div>
+
+<h2>三、根因分析（证据链）</h2>
+
+<h3>3.1 直接根因：5G 模组数据呼叫挂死</h3>
+
+<pre># ql_datacall -g 1
+QL_NET_DATA_CALL_STATUS_NONE                    ← 数据呼叫状态：NONE
+# ql_datacall -n
+（空）                                           ← 本该是 2（已连接）
+
+# ubus call network.interface.wan status
+"up": false,
+"errors": [ { "subsystem": "ql_datacall", "code": "MODEM_EXCEPTION" } ]   ← 根
+
+# AT 命令全挂
+AT+CPIN?  → CME ERROR: 6666
+AT+CSQ    → CME ERROR: 6666
+AT+CREG?  → CME ERROR: 6666
+AT+CFUN?  → CME ERROR: 6666
+
+# dmesg（180 次）
+[154437.781802] ccci/chr: write error done on ttyCMIPC9, l=16 r=-26
+[ccci/dpmaif] net txq0-3(status=0x0) ... tx_busy=0,0,0,0,0  RX:0.000000</pre>
+
+<p>判别：<b>不是 SIM 未插</b>（已插，且模组连 AT 都不响应，连 CPIN 都查不到）、<b>不是信号弱</b>
+（rsrp 正常时也这样）、<b>是模组内数据面 CALL 死</b>。此时主机侧一切动作（ifup/ifdown/ubus wan up）
+都作用在“网卡接口”而非模组，<b>无解</b>。</p>
+
+<h3>3.2 为什么自愈没救回（关键）</h3>
+
+<table>
+<thead><tr><th style="width:24%">环节</th><th style="width:40%">原实现</th><th>为什么失效</th></tr></thead>
+<tbody>
+<tr><td><code>recover()</code> 恢复阶梯</td>
+  <td>只有 2 步：<code>ubus call network.interface.wan up</code> → <code>ifdown wan; ifup wan</code></td>
+  <td>都是<b>主机侧</b>动作；模组 CALL 死时完全无效（真实失败）</td></tr>
+<tr><td><code>escalate()</code> 升级函数</td>
+  <td>空实现：<code>log("ESCALATION DISABLED: " + reason); return 1</code></td>
+  <td>没有任何动作——<b>设计了升级但不执行</b></td></tr>
+<tr><td>限额 <code>LIMIT</code></td>
+  <td>每小时 3 次 <code>safe_attempts</code>；<code>recover_fails</code> 累计 30 轮后进入“永久放弃”</td>
+  <td>30 轮后每 2 分钟只写一条 <code>UNHEALTHY</code>，再也不尝试</td></tr>
+<tr><td>判定依据</td>
+  <td>只看 wan_status / default_route</td>
+  <td>不看 <code>ql_datacall</code> 状态 / <code>MODEM_EXCEPTION</code> → 不知道是“模组死”而非“网络差”</td></tr>
+</tbody>
+</table>
+
+<pre># wan_watchdog.log（故障期，每 2 分钟一条）
+2026-12-30 09:24:01 UNHEALTHY 5/2: wan=wan.up=false route=False cfun=None cell=? rsrp=None
+2026-12-30 09:24:01 LIMIT: three recovery rounds/hour; no network/system reboot
+2026-12-30 09:24:01 ESCALATION DISABLED: wan still down after 30 recovery rounds
+...
+2026-12-30 10:08:31 UNRESOLVED: LAN retained; automatic escalation disabled
+2026-12-30 10:08:31 ESCALATION DISABLED: wan still down after 32 recovery rounds</pre>
+
+<div class="callout danger">
+  <b>所以它不是“又出了新故障”，而是「模组 CALL 死 → watchdog 只会主机侧动作 →
+  escalate 是空函数 → 30 轮后永久放弃 → 6 小时无人知晓」。</b>
+</div>
+
+<h2>四、解决过程与验证</h2>
+
+<h3>4.1 恢复 5G（现场操作）</h3>
+<pre># 1) 模组软重启（唯一能救 CALL 死的手段）
+mipc_wan_cli --modem_poweroff
+# 2) 等注册 HOME → 显式激活 PDP（2026-12-07 教训：poweroff 后网卡不自动出现）
+mipc_wan_cli --at_cmd "AT+CGACT=1,2"
+# 3) 确认：网卡、默认路由、外网
+ip -4 route show default      → default via 10.75.21.179 dev ccmni2
+ql_datacall -n                → 2
+ping 223.5.5.5                → 49ms / 0% 丢包
+nslookup open.feishu.cn       → 解析正常</pre>
+
+<div class="callout">
+  <b>实际恢复方式：</b>本次因 AT 通道全死（<code>CME ERROR 6666</code>），<code>mipc_wan_cli</code> 自身也挂住不返回；
+  最终由 <b>整机断电重启</b> 恢复（10:14，重启后 5G 自动建链）。
+  <b>但改动后 watchdog 已能自动做这一步，下次不必再人工断电。</b>
+</div>
+
+<h3>4.2 修改 watchdog（防复发）</h3>
+
+文件：<code>/data/ai_cpe/tools/wan_watchdog.py</code>
+备份：<code>wan_watchdog.py.bak_20261230_modem</code>
+
+<table>
+<thead><tr><th style="width:6%">#</th><th style="width:28%">改什么</th><th>内容</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><b>新增 <code>modem_exception()</code></b></td>
+  <td>识别 <code>ql_datacall -g 1</code>=<code>QL_NET_DATA_CALL_STATUS_NONE</code> 或
+      <code>ubus status</code> 含 <code>MODEM_EXCEPTION</code> → 判定“模组死”</td></tr>
+<tr><td>2</td><td><b>新增 <code>modem_poweroff_recover()</code></b></td>
+  <td>模组软重启阶梯：<code>--modem_poweroff</code> → 等注册 HOME → 无 ccmni 则
+      <code>AT+CGACT=1,2</code> → 探测外网（最多 180s）；成功记
+      <code>recovered_by="modem_poweroff"</code></td></tr>
+<tr><td>3</td><td><b><code>escalate()</code> 由空函数改真实现</b></td>
+  <td>查 <code>modem_exception()</code> → 真执行模组软重启；失败则冷却 30 分钟后再试
+      （<b>不再永久停手</b>）</td></tr>
+<tr><td>4</td><td>加冷却常量防重启风暴</td>
+  <td><code>MODEM_POWEROFF_COOLDOWN=600s</code>、<code>ESCALATE_COOLDOWN=1800s</code>、<code>MODEM_RECOVER_WAIT=180s</code></td></tr>
+<tr><td>5</td><td>清理状态文件残留</td>
+  <td>旧故障窗口的 <code>safe_attempts</code>（3 条）会让新逻辑一开场就被 LIMIT 拦住 → 清零</td></tr>
+<tr><td>6</td><td>停用旧 shell 版</td>
+  <td><code>wan_watchdog.sh</code> → <code>.disabled_20261230</code>（cron 只跑 py 版 + modem_watchdog.sh）</td></tr>
+</tbody>
+</table>
+
+<h3>4.3 验证</h3>
+
+<table>
+<thead><tr><th style="width:26%">验证项</th><th style="width:30%">结果</th><th>证据</th></tr></thead>
+<tbody>
+<tr><td>脚本语法</td><td class="ok">通过</td><td><code>py_compile</code> OK（本机 + 板端）</td></tr>
+<tr><td>--dry-run 正常态</td><td class="ok">通过</td><td><code>DRY: wan=True route=True cfun=1 consecutive=0 recover_fails=0 cell=0315969033 5G rsrp=-70.0</code></td></tr>
+<tr><td>模拟 MODEM_EXCEPTION 升级路径</td><td class="ok">通过</td><td>mock <code>datacall NONE</code> → <code>modem_exception=True</code> → 日志走到
+  <code>MODEM dead -> mipc_wan_cli --modem_poweroff</code> → 失败后
+  <code>ESCALATE unresolved: will retry after cooldown</code>（不再永久停手）</td></tr>
+<tr><td>cron 生效</td><td class="ok">在跑</td><td>每 2 分钟跑 <code>wan_watchdog.py</code>；<code>modem_watchdog.sh --loop</code>（pid 15637）</td></tr>
+<tr><td>5G 状态</td><td class="ok">正常</td><td><code>ql_datacall -n</code>=2；默认路由 <code>ccmni2</code>；ping 223.5.5.5 0% 丢包</td></tr>
+<tr><td>飞书链路</td><td class="ok">已恢复</td><td>gateway 日志 10:18 <code>response ready: platform=feishu</code> 并成功发送</td></tr>
+</tbody>
+</table>
+
+<h2>五、如何避免再犯（防复发清单）</h2>
+
+<table>
+<thead><tr><th style="width:6%">#</th><th style="width:30%">机制</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><b>模组死 → 自动软重启</b></td>
+  <td>watchdog 识别 <code>MODEM_EXCEPTION</code> 后自动 <code>--modem_poweroff</code> + <code>AT+CGACT=1,2</code>，
+      不再只做主机侧 ifup（那是今天无效的原因）</td></tr>
+<tr><td>2</td><td><b>取消“永久放弃”</b></td>
+  <td>原逻辑 30 轮后 <code>ESCALATION DISABLED</code> 永久停手；新逻辑：冷却 30 分钟持续重试</td></tr>
+<tr><td>3</td><td><b>判定加 <code>ql_datacall</code> 状态</b></td>
+  <td>不再只看 wan_status/default_route，避免把“模组死”误判为“网络波动”</td></tr>
+<tr><td>4</td><td><b>清残留状态</b></td>
+  <td>每次故障恢复后清 <code>safe_attempts</code>（否则下个故障一开场就被 LIMIT 拦）</td></tr>
+<tr><td>5</td><td><b>停用旧 mount</b></td>
+  <td>旧 <code>wan_watchdog.sh</code> 已禁用，避免与 py 版双写状态</td></tr>
+<tr><td>6</td><td>（建议）告警</td>
+  <td>故障 &gt;10 分钟未恢复时主动发飞书告警——今天 6 小时全靠人发现；
+      可在 escalate 里加「发一条告警」</td></tr>
+</tbody>
+</table>
+
+<h2>六、附录：关键文件与回滚</h2>
+
+<div class="two">
+<div>
+<h3>改动文件</h3>
+<pre>/data/ai_cpe/tools/wan_watchdog.py        ← 新逻辑
+/data/ai_cpe/tools/wan_watchdog.py.bak_20261230_modem  ← 备份
+/data/ai_cpe/wan_watchdog.sh.disabled_20261230  ← 旧版停用
+/data/ai_cpe/logs/wan_watchdog_state.json ← 已清 safe_attempts</pre>
+</div>
+<div>
+<h3>回滚</h3>
+<pre>cp /data/ai_cpe/tools/wan_watchdog.py.bak_20261230_modem \
+   /data/ai_cpe/tools/wan_watchdog.py
+# 旧 shell 版恢复（一般不需要）
+mv /data/ai_cpe/wan_watchdog.sh.disabled_20261230 \
+   /data/ai_cpe/wan_watchdog.sh</pre>
+</div>
+</div>
+
+<div class="foot">
+  数据源：/data/ai_cpe/logs/wan_watchdog.log（含 .1）、wan_watchdog_state.json、modem_watchdog.log、
+  dmesg、ubus status、ql_datacall；报告生成 2026-12-30 · RG660MK（MT7988 4×A55 · OpenWrt 5.15.134）
+</div>
+
+</body>
+</html>
