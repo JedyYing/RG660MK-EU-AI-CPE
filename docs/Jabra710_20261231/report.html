@@ -1,0 +1,34 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>RG660MK 智能音箱改进报告 · 2026-12-31</title>
+<style>
+@page{size:A4;margin:0}*{box-sizing:border-box}body{margin:0;color:#18344a;font:14px/1.65 'Noto Sans CJK SC',sans-serif;-webkit-print-color-adjust:exact}
+main{width:210mm;padding:14mm 15mm 9mm;border-top:7px solid #08776e}
+header,footer,.times,.facts{display:flex;justify-content:space-between;align-items:center}
+header,footer{font-size:12px;color:#486278}strong,h2{color:#006f66}h1{font-size:29px;letter-spacing:.5px;margin:18px 0 0}
+p{margin:5px 0 12px}h2{font-size:17px;margin:18px 0 6px}
+.facts{background:#e9f5f2;padding:14px 21px;margin:16px 0}
+.facts div{width:33%;text-align:center;font-size:13px}.facts b{display:block;font: bold 28px/1.4 Arial;color:#00675e}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}td,th{border-bottom:1px solid #d5e0e4;padding:6px 9px}th{background:#eef3f6}
+.times{font:12px/2.5 monospace;border-bottom:1px solid #d5e0e4}
+code{font:12px monospace}small{font-size:12.5px;color:#425c6b;display:block;margin:7px 0}
+aside{background:#f1f5f8;padding:10px 14px;font-size:13px}footer{margin-top:18px;border-top:1px solid #afc2c8;padding-top:8px}
+</style><main>
+<header><strong>RG660MK-EU AI CPE　 /　智能音箱</strong><span>现场改进报告　 2026 年 12 月 31 日</span></header>
+<h1>Jabra Speak 710 接管拾音与外放</h1>
+<p>本次只切换麦克风。用户连续说了 20 次“你好，小皮”，每次均听到应答。板端记录了 20 次“我在”播放完成事件，序号从 1 连续到 20。</p>
+<div class="facts"><div><b>20 / 20</b>本轮应答成功</div><div><b>0</b>应答播放失败</div><div><b>0</b>测试期间服务重启</div></div>
+<h2>01　设备与配置</h2>
+<table><tr><th>项目</th><th>切换前</th><th>切换后</th></tr>
+<tr><td>拾音</td><td>Logitech C270</td><td><strong>Jabra Speak 710</strong></td></tr>
+<tr><td>外放</td><td>Jabra Speak 710</td><td>Jabra Speak 710</td></tr>
+<tr><td>录音设备</td><td><code>plughw:CARD=WEBCAM,DEV=0</code></td><td><code>plughw:CARD=J710,DEV=0</code></td></tr>
+<tr><td>采音格式</td><td colspan="2">16 kHz，单声道，16 位有符号小端 PCM（S16_LE）</td></tr></table>
+<small>语音服务保持 V1.1.9。切换前后，启动与语音脚本校验值一致，两块声卡的混音设置均未改变。Jabra 拾音期间可同时打开播放通道，C270 采音已关闭。</small>
+<h2>02　现场测试记录</h2>
+<p>18:03:47 语音服务按新配置启动，18:03:52 进入待机。18:04:22 首次命中唤醒词，18:05:26 完成第 20 次应答，18:05:30 回到待机。</p>
+<div class="times"><strong>01–10</strong><span>18:04:23</span><span>18:04:26</span><span>18:04:29</span><span>18:04:32</span><span>18:04:35</span><span>18:04:38</span><span>18:04:41</span><span>18:04:44</span><span>18:04:47</span><span>18:04:49</span></div>
+<div class="times"><strong>11–20</strong><span>18:05:02</span><span>18:05:05</span><span>18:05:07</span><span>18:05:10</span><span>18:05:12</span><span>18:05:15</span><span>18:05:17</span><span>18:05:20</span><span>18:05:23</span><span>18:05:26</span></div>
+<small>以上为北京时间的应答播放完成时刻。统计依据为用户现场反馈及 stream_ack_played 日志。连续呼叫包含会话内再次唤醒，不能据此推算 20 次独立待机唤醒的成功率。</small>
+<h2>03　结论与适用范围</h2>
+<p>建议保持当前配置。本轮验证了现场连续呼叫，未比较两款麦克风在相同条件下的表现，也未覆盖远距离、风扇噪声、长时间误唤醒或灯控指令准确率。</p>
+<aside><strong>备份与恢复</strong><br>板端备份　<code>/data/ai_cpe/backup_j710_20261231_180324/</code><br>如需回退，恢复备份中的 <code>voice_rec_dev</code> 到 <code>/data/ai_cpe/</code>，仅重启语音服务，核对采音设备为 WEBCAM。外放保持 J710。</aside>
+<footer><span>依据　板端配置、ALSA 运行状态、语音事件日志及现场反馈</span><span>RG660MK　 /　 1</span></footer></main></html>

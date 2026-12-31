@@ -1,0 +1,50 @@
+--- a/device/voice/voice_run.sh
++++ b/device/voice/voice_run.sh
+@@ -2 +2,2 @@
+-export VOICE_VAD_ON=1600
++# 语音助手启动包装（2026-11-26 修复：export 必须在 exec 之前）
++export VOICE_VAD_ON=1200
+@@ -4,5 +5 @@
+-export VOICE_VAD_OFF=1100
+-# 语音助手启动包装：支持通过 voice_rec_dev 切换采集设备（默认 UGREEN）
+-DEV=$(cat /data/ai_cpe/voice_rec_dev 2>/dev/null)
+-[ -n "$DEV" ] && export REC_DEV="$DEV"
+-exec /data/hermes/venv/bin/python /data/ai_cpe/voice_assistant.py >> /data/ai_cpe/logs/voice.log 2>&1
++export VOICE_VAD_OFF=700
+@@ -10,0 +8,16 @@
++export TTS_BACKEND=local
++
++# 采集设备：优先 voice_rec_dev，默认 C270 摄像头麦克风
++DEV=$(cat /data/ai_cpe/voice_rec_dev 2>/dev/null)
++[ -z "$DEV" ] && DEV="plughw:CARD=WEBCAM,DEV=0"
++export REC_DEV="$DEV"
++
++# 麦克风增益：C270 的 Mic 档位 0-16 对应 6-30 dB。
++# 2026-12-09 实测：默认 10 档(21dB) 时人声峰值仅 -26~-36 dBFS，
++# 明显低于设计文档要求的 -12~-6 dBFS；调到 16 档(30dB) 后峰值达标。
++# 每次启动强制设置，避免 USB 重新枚举后回落到默认值。
++if [ -e /proc/asound/card1/usbid ] && grep -qi '046d:0825' /proc/asound/card1/usbid 2>/dev/null; then
++  amixer -c 1 sset 'Mic' 16 >/dev/null 2>&1
++fi
++
++exec /data/hermes/venv/bin/python /data/ai_cpe/voice_assistant.py >> /data/ai_cpe/logs/voice.log 2>&1
+--- a/device/voice/streaming/stream_wake.py
++++ b/device/voice/streaming/stream_wake.py
+@@ -627,3 +627,3 @@
+-        import llm_gateway
+-        if llm_gateway.get_mode() != 'hermes':
+-            return '当前模式未启用联网天气。'
++        # 2026-12-30：天气是纯 HTTP 查询（open-meteo/wttr.in），不经大模型，
++        # 三档模式（含 cpu-local 无大模型）都应放行；原先 mode != hermes 就拒绝
++        # 会把「无大模型模式」误当成「不能联网」。
+@@ -806 +806 @@
+-            ok, _ = va.local_synthesize(answer, target, timeout=25)
++            ok, _err = va.local_synthesize(answer, target, timeout=25)
+@@ -807,0 +808,7 @@
++                # 2026-12-29：降级失败不再 raise 哑巴。固定短句回退到 prompts 里的
++                # repeat/err 片段（本地 16k 单声道，不依赖 TTS 引擎）。
++                for _fb in ('repeat', 'err'):
++                    _f = ROOT / 'prompts' / (_fb + '.wav')
++                    if _f.is_file():
++                        _play(_f, 8)
++                        return 'fallback_' + _fb
