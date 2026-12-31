@@ -1,6 +1,6 @@
 # 2026 年 12 月 31 日 · RG660MK 智能音箱改进记录
 
-[一页报告 PDF](RG660MK_Jabra710_20261231.pdf) · [HTML 源文件](report.html) · [20 次应答记录 CSV](ack_events.csv)
+[一页报告 PDF](../RG660MK_智能音箱改进报告_Jabra710_20261231.pdf) · [HTML 源文件](report.html) · [20 次应答记录 CSV](ack_events.csv)
 
 本次将小皮的拾音从 Logitech C270 切换到已承担外放的 Jabra Speak 710。现场连续呼叫 20 次，用户确认每次均听到“我在”，板端有 20 条对应的播放完成事件。建议保持本次配置，继续观察日常使用。
 
