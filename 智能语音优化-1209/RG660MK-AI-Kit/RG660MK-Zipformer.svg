@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1030" viewBox="0 0 1120 1030" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"><title id="title">RG660MK 双 Zipformer 方案</title><desc id="desc">待机时持续运行唤醒模型，唤醒后运行流式语音识别，通过端点规则完成断句。</desc><defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 1L7 4L0 7Z" fill="#006f65"/></marker></defs><rect x="0" y="0" width="1120" height="1030" rx="0" fill="#ffffff"/><rect x="0" y="0" width="1120" height="152" rx="0" fill="#122e42"/><text x="48" y="47" font-size="22" font-weight="600" fill="#9cddd2" text-anchor="start">RG660MK    /    MT7988    ·    sherpa-onnx</text>
+<text x="46" y="112" font-size="43" font-weight="700" fill="#ffffff" text-anchor="start">双 Zipformer 本地语音方案</text>
+<text x="1068" y="108" font-size="20" font-weight="500" fill="#ffdbad" text-anchor="end">候选架构  /  待板端验证</text>
+<text x="48" y="212" font-size="25" font-weight="700" fill="#006f65" text-anchor="start">01</text>
+<text x="104" y="212" font-size="30" font-weight="700" fill="#122e42" text-anchor="start">待机时连续唤醒，触发后识别命令</text>
+<rect x="48" y="253" width="264" height="86" rx="12" fill="#edf3f6"/><text x="180" y="288" font-size="24" font-weight="700" fill="#122e42" text-anchor="middle">PCM 环形缓冲</text>
+<text x="180" y="318" font-size="19" font-weight="400" fill="#122e42" text-anchor="middle">16 kHz 单声道 · 保留 2 秒</text>
+<rect x="428" y="253" width="260" height="86" rx="12" fill="#e1f4ef"/><text x="558" y="288" font-size="24" font-weight="700" fill="#006f65" text-anchor="middle">Zipformer 3M</text>
+<text x="558" y="318" font-size="19" font-weight="400" fill="#006f65" text-anchor="middle">持续检测唤醒词</text>
+<rect x="801" y="253" width="270" height="86" rx="12" fill="#edf3f6"/><text x="936" y="288" font-size="24" font-weight="700" fill="#122e42" text-anchor="middle">唤醒事件</text>
+<text x="936" y="318" font-size="19" font-weight="400" fill="#122e42" text-anchor="middle">记录触发时间与音频位置</text>
+<path d="M312 296H423" fill="none" stroke="#006f65" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/><path d="M688 296H796" fill="none" stroke="#006f65" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/><path d="M936 339V429" fill="none" stroke="#006f65" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/><text x="953" y="394" font-size="19" font-weight="600" fill="#456072" text-anchor="start">开启识别</text>
+<path d="M180 339V384H752V467H796" fill="none" stroke="#006f65" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/><text x="446" y="373" font-size="20" font-weight="600" fill="#006f65" text-anchor="middle">回补历史音频，再接入实时音频</text>
+<rect x="801" y="434" width="270" height="86" rx="12" fill="#e7f0ff"/><text x="936" y="469" font-size="24" font-weight="700" fill="#225aa2" text-anchor="middle">Zipformer 14M</text>
+<text x="936" y="499" font-size="19" font-weight="400" fill="#225aa2" text-anchor="middle">中文流式识别</text>
+<rect x="428" y="434" width="260" height="86" rx="12" fill="#e7f0ff"/><text x="558" y="469" font-size="24" font-weight="700" fill="#225aa2" text-anchor="middle">端点检测</text>
+<text x="558" y="499" font-size="19" font-weight="400" fill="#225aa2" text-anchor="middle">根据尾部空白判断句末</text>
+<rect x="48" y="434" width="264" height="86" rx="12" fill="#edf3f6"/><text x="180" y="469" font-size="24" font-weight="700" fill="#122e42" text-anchor="middle">命令校验</text>
+<text x="180" y="499" font-size="19" font-weight="400" fill="#122e42" text-anchor="middle">匹配意图后才执行</text>
+<path d="M801 477H693" fill="none" stroke="#006f65" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/><path d="M428 477H317" fill="none" stroke="#006f65" stroke-width="3" stroke-linejoin="round" marker-end="url(#arr)"/><text x="48" y="566" font-size="21" font-weight="400" fill="#456072" text-anchor="start">本轮结束或超时后清空识别状态，回到待机。唤醒和识别各自使用配套的模型与词表。</text>
+<path d="M64 598 H1056" fill="none" stroke="#ccdbdf" stroke-width="1.5" stroke-linejoin="round" /><text x="48" y="660" font-size="25" font-weight="700" fill="#006f65" text-anchor="start">02</text>
+<text x="104" y="660" font-size="30" font-weight="700" fill="#122e42" text-anchor="start">重点验证两种说法</text>
+<text x="64" y="717" font-size="23" font-weight="700" fill="#006f65" text-anchor="start">连说</text>
+<text x="308" y="717" font-size="22" font-weight="600" fill="#122e42" text-anchor="start">“唤醒词，打开访客网络”</text>
+<text x="308" y="751" font-size="20" font-weight="400" fill="#456072" text-anchor="start">回补触发前约 500 ms 的音频，检查是否丢了“打开”，并清理唤醒词残留。</text>
+<text x="64" y="811" font-size="23" font-weight="700" fill="#225aa2" text-anchor="start">停顿</text>
+<text x="308" y="811" font-size="22" font-weight="600" fill="#122e42" text-anchor="start">“唤醒词” → 停顿 2 秒 → “打开访客网络”</text>
+<text x="308" y="845" font-size="20" font-weight="400" fill="#456072" text-anchor="start">若只识别到唤醒词就断句，在等待时限内继续听，别把它当成完整命令。</text>
+<rect x="0" y="887" width="1120" height="143" rx="0" fill="#edf5f5"/><text x="48" y="938" font-size="25" font-weight="700" fill="#006f65" text-anchor="start">如何判断是否值得替换</text>
+<text x="48" y="978" font-size="21" font-weight="400" fill="#122e42" text-anchor="start">同一批录音对比现有方案。分别统计漏唤醒、误唤醒和唤醒后命令成功率。</text>
+<text x="48" y="1010" font-size="20" font-weight="400" fill="#456072" text-anchor="start">在网络高负载下记录丢帧、峰值内存和说完到执行的延迟。图中时长为试验起点。</text>
+</svg>

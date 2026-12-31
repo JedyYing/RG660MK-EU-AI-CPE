@@ -1,0 +1,20 @@
+{
+  "profile": "rg660mk_zipformer_trial_v1",
+  "target": {"device":"RG660MK","soc":"MT7988","runtime":"sherpa-onnx","mode":"test_only","allow_live_actions":false},
+  "audio": {"sample_rate":16000,"channels":1,"pcm_bits":16,"ring_ms":2000,"pre_roll_ms":500,"frame_ms":20},
+  "common": {"provider":"cpu","num_threads":1,"feature_dim":80},
+  "kws": {
+    "package":"sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
+    "url":"https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2",
+    "files":{"tokens":"tokens.txt","encoder":"encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx","decoder":"decoder-epoch-13-avg-2-chunk-16-left-64.onnx","joiner":"joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx"},
+    "params":{"keywords_threshold":0.25,"keywords_score":1.0,"max_active_paths":4,"num_trailing_blanks":1},
+    "wake_phrase":null
+  },
+  "asr": {
+    "package":"sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23",
+    "url":"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23.tar.bz2",
+    "files":{"tokens":"tokens.txt","encoder":"encoder-epoch-99-avg-1.int8.onnx","decoder":"decoder-epoch-99-avg-1.onnx","joiner":"joiner-epoch-99-avg-1.int8.onnx"},
+    "params":{"enable_endpoint_detection":true,"rule1_min_trailing_silence":4.0,"rule2_min_trailing_silence":0.8,"rule3_min_utterance_length":12.0,"decoding_method":"greedy_search"}
+  },
+  "session":{"independent_vad":false,"wait_for_command_ms":4000,"max_session_ms":12000,"action_mode":"log_only"}
+}

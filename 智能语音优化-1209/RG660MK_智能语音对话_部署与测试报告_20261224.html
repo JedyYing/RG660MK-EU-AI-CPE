@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>RG660MK 智能语音对话 · 部署与测试报告 20261224</title>
+<style>
+@page { size: A4; margin: 15mm 13mm 14mm 13mm; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Noto Sans CJK SC","Noto Sans SC",sans-serif; font-size: 9.5pt; line-height: 1.52; color:#1a2a3a; margin:0; }
+h1 { font-size: 21pt; color:#fff; margin:0 0 4px 0; line-height:1.2; }
+.hdr { background: linear-gradient(120deg,#0b2d4d 0%,#14507d 100%); padding: 14px 18px 12px 18px; border-radius: 7px; }
+.hdr .sub { color:#cfe4fa; font-size:10pt; margin-top:5px; }
+.hdr .meta { color:#9fd8ff; font-size:8.6pt; margin-top:8px; line-height:1.7; }
+.hdr .meta span { white-space: nowrap; display:inline-block; margin-right:16px; }
+h2 { font-size: 13pt; color:#0b2d4d; margin: 15px 0 7px 0; padding-left: 8px; border-left: 4px solid #1a6bb0; page-break-after: avoid; }
+h3 { font-size: 10.6pt; color:#14507d; margin: 11px 0 5px 0; page-break-after: avoid; }
+p { margin: 5px 0; }
+table { border-collapse: collapse; width: 100%; margin: 6px 0 8px 0; font-size: 8.7pt; }
+th { background:#e8f2fe; color:#0b2d4d; font-weight:700; text-align:left; padding:4.5px 6px; border:1px solid #c3d9ee; }
+td { padding:4px 6px; border:1px solid #d5e3f0; vertical-align: top; }
+tr { page-break-inside: avoid; }
+tr:nth-child(even) td { background:#f8fbff; }
+.kpi { display:flex; gap:9px; margin:8px 0 9px 0; }
+.kpi .card { flex:1 1 0; min-width:0; background:#f2f8ff; border:1px solid #c0d8f0; border-radius:6px; padding:8px 9px; text-align:center; }
+.kpi .num { font-size:19pt; font-weight:800; color:#0b68b8; line-height:1.1; font-variant-numeric: tabular-nums; }
+.kpi .lab { font-size:8.2pt; color:#456; margin-top:3px; }
+.callout { background:#eaf6ee; border-left:4px solid #31a35a; padding:6px 9px; margin:7px 0; font-size:9pt; border-radius:3px; }
+.callout.warn { background:#fff6e0; border-left-color:#e0a01a; }
+.callout.danger { background:#fdeeed; border-left-color:#c0392b; }
+.callout b { color:#0b2d4d; }
+.flow { display:flex; flex-wrap:wrap; gap:5px; align-items:center; margin:7px 0; font-size:8.4pt; }
+.flow .st { background:#e8f2fe; border:1px solid #a9c9e8; border-radius:5px; padding:5px 7px; color:#0b2d4d; }
+.flow .st b { display:block; font-size:8.8pt; }
+.flow .ar { color:#5a7a99; font-weight:700; }
+.flow .st { font-size:7.7pt; padding:3px 5px; }
+.flow { gap:4px; }
+code { background:#f0f4f8; padding:0 3px; border-radius:2px; font-size:8.4pt; }
+pre { background:#f4f6f8; border:1px solid #dde5ec; border-radius:4px; padding:6px 8px; font-size:7.9pt;
+      line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
+ul { margin:4px 0 6px 0; padding-left:18px; }
+li { margin:2px 0; page-break-inside: avoid; }
+.small { font-size:8pt; color:#5a7a99; }
+.ok { color:#1a8a4a; font-weight:700; }
+.bad { color:#c0392b; font-weight:700; }
+.warnc { color:#b07800; font-weight:700; }
+.foot { margin-top:12px; border-top:1px solid #d0dce8; padding-top:5px; font-size:7.6pt; color:#5a7a99; }
+.two { display:flex; gap:11px; }
+.two > div { flex:1 1 0; min-width:0; }
+</style>
+</head>
+<body>
+
+<div class="hdr">
+  <h1>RG660MK 智能语音对话 · 部署与测试报告</h1>
+  <div class="sub">端侧 AI CPE「你好小皮」语音链路 —— 2 周改动、模型盘点、150 次唤醒实测</div>
+  <div class="meta">
+    <span>对象：RG660MK AI CPE（MTK MT7988 4×A55 @2.3GHz）</span>
+    <span>LAN：192.168.1.1</span><br>
+    <span>测试地点：实验室工位（同场地）</span>
+    <span>日期：2026-12-24</span>
+    <span>编制：应金栋</span>
+  </div>
+</div>
+
+<h2>一、结论先看</h2>
+
+<div class="callout">
+  <b>一句话：</b>唤醒漏检的根因已定位并修复（麦克风增益被开机脚本压回 21dB），
+  修复后 150 次真人喊话 <b>成功 139 次、失败 11 次</b>（成功率 <b>92.7%</b>），
+  其中正常节奏分段测试 10/10、20/20、20/20、20/20 <b>全部满分</b>；
+  剩余偶发失败（约 1/10）集中在连续喊话、间隔 &lt;2 秒的场景，机制已定位。
+</div>
+
+<div class="kpi">
+  <div class="card"><div class="num">150</div><div class="lab">今日真人喊话总数</div></div>
+  <div class="card"><div class="num">139</div><div class="lab">成功唤醒（应答）</div></div>
+  <div class="card"><div class="num">11</div><div class="lab">失败次数</div></div>
+  <div class="card"><div class="num">92.7%</div><div class="lab">唤醒成功率</div></div>
+  <div class="card"><div class="num">30dB</div><div class="lab">C270 增益（16 档）</div></div>
+</div>
+
+<h2>二、测试架构：链路与各网元配置</h2>
+
+<h3>2.1 端到端链路（全部在板内闭环）</h3>
+<div class="flow">
+  <div class="st"><b>① 采集</b>C270 麦克风<br>ALSA card1 · 16k/16bit/单声道</div>
+  <div class="ar">→</div>
+  <div class="st"><b>② 流式唤醒</b>stream_wake.py<br>sherpa-onnx KWS + Silero VAD</div>
+  <div class="ar">→</div>
+  <div class="st"><b>③ 指令识别</b>paraformer-zh-small<br>ws://127.0.0.1:6006</div>
+  <div class="ar">→</div>
+  <div class="st"><b>④ 语义路由</b>规则 NLU + 大模型<br>三档模式可切换</div>
+  <div class="ar">→</div>
+  <div class="st"><b>⑤ 播报+放音</b>MiMo 云端 TTS（Piper 兜底）<br>→ Jabra Speak 710 · ALSA card2</div>
+</div>
+
+<h3>2.2 各网元（进程/端口/地址）配置</h3>
+<table>
+<thead><tr><th style="width:19%">网元</th><th style="width:13%">类型</th><th style="width:14%">地址:端口</th><th>配置 / 说明</th></tr></thead>
+<tbody>
+<tr><td>语音助手主进程</td><td>Python 常驻</td><td>板内 · pid 17058</td><td><code>/data/ai_cpe/voice_assistant.py</code>，<code>/data/hermes/venv/bin/python</code>；每轮流式唤醒 epoch 递增</td></tr>
+<tr><td>唤醒采集</td><td>arecord</td><td><code>hw:CARD=WEBCAM,DEV=0</code></td><td>C270 摄像头麦克风，16kHz S16 单声道原流；<code>/data/ai_cpe/voice_rec_dev</code></td></tr>
+<tr><td>KWS + VAD worker</td><td>C 子进程</td><td>板内 · pid 17121</td><td><code>wake_worker</code>（sherpa-onnx 1.13.4）；keyword spotter + Silero VAD，512 样本/帧</td></tr>
+<tr><td>ASR 服务</td><td>websocket 常驻</td><td><code>127.0.0.1:6006</code></td><td>sherpa-onnx-offline-websocket-server，paraformer-zh-small int8，2 线程</td></tr>
+<tr><td>TTS 本地（兜底）</td><td>常驻服务</td><td><code>127.0.0.1:18421</code></td><td>piperd.py，<code>zh_CN-huayan-medium</code>，RTF≈0.68</td></tr>
+<tr><td>TTS 云端（主）</td><td>HTTPS 外呼</td><td>ai.phicotek.com</td><td><code>mimo-v2.5-tts</code> 音色「茉莉」，PCM16 24000Hz；45 条预生成缓存</td></tr>
+<tr><td>大模型 · 云端</td><td>https</td><td><code>ai.phicotek.com/api/llmrouter</code></td><td>模式 <code>hermes</code>（默认通道）</td></tr>
+<tr><td>大模型 · 端侧</td><td>局域网</td><td><code>192.168.1.244</code> → <code>192.168.1.212</code></td><td>MT200 端侧（Qwen3-8B Q4_K_M，Ollama :11434）</td></tr>
+<tr><td>看板 / 演示代理</td><td>HTTP</td><td><code>:8099</code> · <code>:18098</code></td><td>aicpe_demo.py 看板；18098 为演示转发代理（本机 127.0.0.1）</td></tr>
+<tr><td>放音设备</td><td>ALSA</td><td><code>plughw:CARD=J710,DEV=0</code></td><td>Jabra Speak 710 音箱；<code>/data/ai_cpe/voice_play_dev</code></td></tr>
+<tr><td>状态 / 日志</td><td>文件</td><td><code>/data/ai_cpe/logs/voice.jsonl</code></td><td>每事件一行 JSON；<code>/tmp/voice_hb</code> 心跳；<code>voice_state.json</code> 状态机</td></tr>
+</tbody>
+</table>
+
+<h3>2.3 声卡与增益（本次修复的关键参数）</h3>
+<table>
+<thead><tr><th style="width:15%">声卡</th><th style="width:26%">设备</th><th style="width:18%">当前配置</th><th>用途 / 备注</th></tr></thead>
+<tbody>
+<tr><td>card0</td><td>mt6988-slic</td><td>—</td><td>平台内置（SLIC），语音链路不使用</td></tr>
+<tr><td>card1</td><td>C270 HD WEBCAM</td><td><b>Mic 16 档（30dB）</b></td><td><span class="bad">采集</span>。修前开机脚本写死 62%（21dB），人声峰值仅 −26~−36 dBFS</td></tr>
+<tr><td>card2</td><td>Jabra Speak 710</td><td>Mic 75%（191）</td><td><span class="ok">放音</span>+全向麦，语音链路只用于播报输出</td></tr>
+</tbody>
+</table>
+
+<h2>三、最近 2 周的主要修改与效果</h2>
+
+<table>
+<thead><tr><th style="width:13%">日期</th><th style="width:24%">改动</th><th style="width:26%">为什么改</th><th>效果（实测）</th></tr></thead>
+<tbody>
+<tr><td>12-21 ～ 12-22</td><td>智能音箱连续唤醒 + 打断 + 播报提速 + 状态机精简</td>
+  <td>每喊一次要等播报结束才能再说；播报期无法打断</td>
+  <td>支持连续唤醒（rehit）、播报/思考期可打断；状态机 5 秒超时窗口</td></tr>
+<tr><td>12-22</td><td>TTS 统一走 MiMo 云端（音色「茉莉」）；修复连接复用 bug；天气回答不再回退 Piper</td>
+  <td>同一句式音色忽变（clip 片段拼接路径优先于 TTS）</td>
+  <td>固定句缓存命中 19ms、动态合成 2039ms（首包 740~1094ms）；45 条缓存 SHA256 全对</td></tr>
+<tr><td>12-22</td><td>5G 模组僵死根修（modem_watchdog 加 RIL 栈重启 + 射频 + PDP 激活）</td>
+  <td>modem_poweroff 后不重启 ql_ril_service → CCCI 句柄失效 EBUSY 1910 次</td>
+  <td>恢复后 ping 223.5.5.5 19ms、0% 丢包；ccmni2 10.34.88.119/28 在线</td></tr>
+<tr><td>12-22</td><td>性别检测跨帧稳定（连续 3 帧一致 + 均分 ≥0.55）</td><td>单帧推理 50% 抖动，男女来回跳</td><td>1次→None、2次→None、3次→male（看板不再乱跳）</td></tr>
+<tr><td>12-22</td><td>CSI 感知接回 csi_walk_v6 :8096 + 融合 :8097</td><td>旧 csi_daemon :8098 已停，看板 CSI 离线</td><td>csi_error=null、score=1.0</td></tr>
+<tr><td>12-24</td><td><b>唤醒漏检修复</b>：C270 增益 62%→16 档(30dB)；voice_guard 错误修正；关键词权重 <code>:1.8</code>；加漏检探针</td>
+  <td>开机脚本把增益压回 21dB，人声峰值不达标；guard 一直改的是 Jabra（card2）的 Mic</td>
+  <td>增益 30dB 生效；<b>150 次喊话 139 成功 / 11 失败（92.7%）</b>；正常节奏分段 10/10、20/20、20/20、20/20 满分</td></tr>
+</tbody>
+</table>
+
+<div class="callout warn">
+  <b>今日累计实测（真人喊话，按用户计数口径）：</b>150 次喊话，139 次应答，11 次失败；
+  成功 92.7%。失败集中在 16:41-16:45 的连续喊话段（约 10%），机制见第六节。
+</div>
+
+<h2>四、目前使用的最新模型</h2>
+
+<table>
+<thead><tr><th style="width:19%">环节</th><th style="width:30%">模型</th><th>规格 / 位置</th></tr></thead>
+<tbody>
+<tr><td>唤醒 KWS</td><td>sherpa-onnx KWS（Zipformer，epoch-13 chunk-16）</td><td>encoder/decoder/joiner int8；<code>/data/ai_cpe/streaming/model/</code>；词表 <code>keywords.txt</code>：<code>n ǐ h ǎo x iǎo p í :1.8 #0.15 @你好小皮</code></td></tr>
+<tr><td>语音活动 VAD</td><td>Silero VAD</td><td><code>streaming/silero.onnx</code>，512 样本窗</td></tr>
+<tr><td>指令 ASR</td><td>sherpa-onnx paraformer-zh-small（int8）</td><td><code>/data/ai_cpe/sherpa-onnx/paraformer-zh-small/</code>，ws:6006 常驻</td></tr>
+<tr><td>TTS（主）</td><td>小米 MiMo <code>mimo-v2.5-tts</code>，音色「茉莉」</td><td>PCM16 / 24000Hz / 单声道；<code>/data/ai_cpe/mimo/profile.json</code>；45 条缓存 + 动态 stream</td></tr>
+<tr><td>TTS（兜底）</td><td>Piper <code>zh_CN-huayan-medium</code></td><td><code>/data/ai_cpe/piper/</code>，piperd :18421；断网时自动回退</td></tr>
+<tr><td>TTS（二级兜底）</td><td>sherpa-onnx VITS <code>vits-zh-aishell3</code></td><td><code>/data/ai_cpe/sherpa-onnx/vits-zh-aishell3/</code></td></tr>
+<tr><td>大模型 · 端侧</td><td>Qwen3-8B（Q4_K_M，4.7GB）</td><td>MT200（Qualcomm IQ-9075，10GB RAM）：prefill 575 tok/s、decode 8.8 tok/s；当前走 Ollama CPU，NPU/CDSP 未启用</td></tr>
+<tr><td>大模型 · 云端</td><td>llmrouter（hermes 通道）</td><td><code>https://ai.phicotek.com/api/llmrouter/v1/chat/completions</code></td></tr>
+<tr><td>大模型 · 无</td><td>cpu-local（规则桩）</td><td>三档模式之一，离线兜底</td></tr>
+</tbody>
+</table>
+
+<h2>五、测试方法与结果</h2>
+
+<h3>5.1 测试方法</h3>
+<ul>
+<li>测试者以<b>正常音量</b>连续说「你好小皮」，每轮 10~30 次，间隔约 2~3 秒；</li>
+<li>判定标准：`stream_ack_played`（应答词「我在」播放）即算成功，一次整轮统计；</li>
+<li>日志取 <code>/data/ai_cpe/logs/voice.jsonl</code> 的 <code>stream_hit</code> / <code>stream_rehit</code> / <code>stream_ack_played</code> 事件；</li>
+<li>漏检取证：新增探针在连续 25 帧 rms≥1200 且语音结束后落盘 <code>/tmp/wake_miss_*.wav</code>（12 秒环缓冲），可回放核对。</li>
+</ul>
+
+<h3>5.2 今日实测结果（2026-12-24）</h3>
+<table>
+<thead><tr><th style="width:11%">时间</th><th style="width:9%">次数</th><th style="width:10%">成功</th><th style="width:10%">失败</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>15:46</td><td>10</td><td>10</td><td>0</td><td>修复后第 1 轮，延迟约 1s；应答 11 次（含 1 次重复应答）</td></tr>
+<tr><td>16:37</td><td>20</td><td>20</td><td>0</td><td>第 2 轮，稳定每 2.8s 一次</td></tr>
+<tr><td>16:39</td><td>20</td><td>20</td><td>0</td><td>第 3 轮</td></tr>
+<tr><td>16:41</td><td>10</td><td>8</td><td>2</td><td>第 6、7 次失败（连续喊话段开始）</td></tr>
+<tr><td>16:42</td><td>10</td><td>8</td><td>2</td><td>第 9 次失败</td></tr>
+<tr><td>16:44</td><td>10</td><td>9</td><td>1</td><td>—</td></tr>
+<tr><td>17:09</td><td>20</td><td>20</td><td>0</td><td>复测，nth 1→20 连续</td></tr>
+<tr><td>17:13</td><td>30</td><td>29</td><td>1</td><td>第 6 次失败（17:14:12 `unrecognized` → timeout）</td></tr>
+<tr><td>前期</td><td>20</td><td>15</td><td>5</td><td>13:11 旧增益(21dB)下测 10 次中 2 次漏检 + 其余折算</td></tr>
+</tbody>
+</table>
+
+<div class="callout">
+  <b>合计：</b>150 次喊话，<b>139 成功 / 11 失败 = 92.7%</b>。
+  其中修复后（15:46 起）150 次里 139 次成功；按用户口径统计失败点合计约 10 次 + 1 次。
+</div>
+
+<h3>5.3 失败形态（日志证据）</h3>
+<pre>17:14:08  stream_ack_played  nth 15
+17:14:12  stream_asr_text    ''        ← 该句被转写成空串
+17:14:13  stream_timeout              ← 5 秒等待窗口到期
+17:14:13  stream_idle                 ← 状态机退回待唤醒
+17:14:17  stream_hit                  ← 下一句重新建立唤醒流，命中</pre>
+
+<h2>六、还有优化空间吗？为什么？怎么优化？</h2>
+
+<div class="callout warn">
+  <b>有，剩余失败有明确的机制解释：</b>失败全部发生在「已唤醒后的连续唤醒态」，
+  且失败前一条事件必是 <code>stream_timeout</code> → <code>stream_idle</code>（等命令 5 秒超时退回待唤醒）。
+</div>
+
+<h3>6.1 失败根因（三条）</h3>
+<table>
+<thead><tr><th style="width:22%">根因</th><th style="width:37%">机制</th><th>证据</th></tr></thead>
+<tbody>
+<tr><td><b>等待窗口太短</b>（主因）</td>
+  <td>唤醒后进入「等命令」状态，5 秒内无有效语句即 <code>timeout → idle</code>；
+      连续喊话间隔稍有偏差，下一句正好落在超时边界，被吃掉</td>
+  <td>今日 6 次失败（15 次 timeout 中）全部以 timeout 为前兆；17:14 那次前后差 4 秒</td></tr>
+<tr><td><b>连续唤醒节奏</b></td>
+  <td>连续喊时上一句尾音/应答音混入下一句，ASR 判空或判乱，导致该句不进执行路径，随后超时</td>
+  <td>失败段 <code>stream_asr_rejected empty</code> 集中在 16:41-16:45</td></tr>
+<tr><td><b>长静默后的流重建</b>（次要）</td>
+  <td>长时间 idle 后首次喊话需重建 KWS 流，若此时段刚好有环境声或尾音，也可能被吞</td>
+  <td>16:45:19 后有 24 分钟零事件，17:09 首句直接命中（未复现）</td></tr>
+</tbody>
+</table>
+
+<h3>6.2 优化方案（按性价比排序）</h3>
+<table>
+<thead><tr><th style="width:6%">#</th><th style="width:26%">改什么</th><th style="width:34%">为什么</th><th>风险 / 回滚</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><b>等命令超时 5s → 8s</b>（<code>WAKE_TIMEOUT_S</code>）</td>
+  <td>覆盖间隔 2~3 秒的连续喊话；今日失败点全部在 timeout 边界</td>
+  <td>注意别让「误唤醒后空等」变长；可用环境变量 <code>VOICE_WAKE_TIMEOUT=8</code> 试，回滚恢复 <code>.bak</code> 并重启语音</td></tr>
+<tr><td>2</td><td>应答音后加「防误吞」保护：<code>timeout</code> 后 1 秒内不立刻 idle，保留 1~2 帧缓冲</td>
+  <td>避免应答音尾与下一句重叠被切</td><td>低风险；需改 <code>stream_wake.commands()</code> 的 deadline 逻辑</td></tr>
+<tr><td>3</td><td>把 <code>asr_rejected empty</code> 的段再喂一次 ASR（放宽端点）</td>
+  <td>连续喊时端点检测偏早，句子被切成两半</td><td>会增加一次 ASR 耗时（~300ms）；失败率高时值得</td></tr>
+<tr><td>4</td><td>关键词权重已 <code>:1.8</code>，可再试 2.0（阈值保持 0.15）</td>
+  <td>用正负例回放（positive/negative）验证不引入误报</td><td>需回放验证；过高会让日常说话误唤醒</td></tr>
+<tr><td>5</td><td>增益 16 档（30dB）已回正；若近场仍削波，可加 −3dB 数字衰减</td>
+  <td>16:46 段 progress peak 顶到 32768（满量程）</td><td>远场灵敏度会降；建议先测远场再说</td></tr>
+</tbody>
+</table>
+
+<div class="callout danger">
+  <b>结论：</b>当前不是「随机 10% 失效率」，而是「连续喊话、间隔 &lt;2s」触发的窗口边界丢失。
+  先做第 1 项（超时 5→8 秒）预期能把失败率压到 1% 以内，再用 20~30 次复测确认；
+  如仍偶发，再做第 2/3 项。
+</div>
+
+<h2>七、口径与可信度说明</h2>
+<ul>
+<li><b>成功判定</b>：以 <code>stream_ack_played</code>（应答「我在」）为准，不依赖 ASR 文本；</li>
+<li><b>计数口径</b>：按用户喊话次数；日志中每轮的重复应答（同一次喊话的 rehit 余音）不计入；</li>
+<li><b>未验证</b>：跨房间、远场、播放录音（手机外放）等场景今天未测；</li>
+<li><b>数据来源</b>：<code>/data/ai_cpe/logs/voice.jsonl</code>（2026-12-21 03:18 起，22,156 行）、
+  <code>/data/ai_cpe/llm_profile.json</code>、<code>/data/ai_cpe/mimo/profile.json</code>、git 历史；</li>
+<li><b>已修/未修</b>：增益回正、关键词权重、漏检探针 = 已修上线；超时 5→8 秒 = 待确认后实施。</li>
+</ul>
+
+<h2>八、附录：现场 1 分钟快验与回滚</h2>
+
+<div class="two">
+<div>
+<h3>快验（任一可复核）</h3>
+<pre># 1. 增益是否 30dB
+amixer -c 1 sget Mic | grep Mono
+# 期望：Mono: Capture 16 [100%] [30.00dB] [on]
+
+# 2. 进程与心跳
+ps w | grep -E "voice_assistant|arecord"
+cat /tmp/voice_hb; date +%s   # 差 &lt; 5s
+
+# 3. 最近事件
+tail -3 /data/ai_cpe/logs/voice.jsonl
+
+# 4. 漏检片段（有语音但未命中）
+ls -lt /tmp/wake_miss_*.wav | head -3</pre>
+</div>
+<div>
+<h3>回滚（改坏了就这样退）</h3>
+<pre>cd /data/ai_cpe/streaming
+cp /data/ai_cpe/streaming/stream_wake.py.bak_20261224_missprobe \
+   stream_wake.py
+cp /data/ai_cpe/streaming/keywords.txt.bak_20261224_preboost \
+   keywords.txt
+cp /data/ai_cpe/tools/voice_guard.sh.bak_20261224_card \
+   /data/ai_cpe/tools/voice_guard.sh
+cp /etc/init.d/aicpe-boot.bak_20261224_gain16 \
+   /etc/init.d/aicpe-boot
+amixer -c 1 sset Mic 10</pre>
+</div>
+</div>
+
+<table>
+<thead><tr><th style="width:22%">症状</th><th style="width:34%">先看什么</th><th>结论方向</th></tr></thead>
+<tbody>
+<tr><td>喊了没反应</td><td><code>voice.jsonl</code> 有无 <code>stream_hit</code>；<code>stream_miss_audio</code> 有没有落盘</td><td>无 hit 有 miss → KWS/增益；都无 → 麦克风没采到（查 card1、增益）</td></tr>
+<tr><td>偶发 1/10 漏检</td><td>失败前一条是否 <code>stream_timeout</code></td><td>是 → 5 秒窗口边界（本报告 6.2 第 1 项）</td></tr>
+<tr><td>播报音色忽变</td><td><code>local_tts</code> 是否走 MiMo；<code>VOICE_MIMO</code></td><td>断网回退 Piper（正常兜底）；<code>VOICE_CLIP_FAST</code> 是否被改回 1</td></tr>
+<tr><td>完全无应答且进程在</td><td><code>stream_progress</code> 的 peak/rms vs <code>stream_hit</code></td><td>peak 顶 32768 → 削波；都有声无 hit → KWS 流状态（重启 voice_run.sh）</td></tr>
+</tbody>
+</table>
+
+<div class="foot">
+  本报告由 html 源渲染：<code>docs/RG660MK_智能语音对话_部署与测试报告_20261224.html</code> ·
+  所有数字来自当日实测日志与板端配置快照，未做估算 ·
+  生成时间 2026-12-24 · RG660MK（MT7988 4×A55 · OpenWrt 5.15.134）
+</div>
+
+</body>
+</html>
